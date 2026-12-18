@@ -72,3 +72,6 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
   .gst-badge{background:#222a31}.gst-set{background:#14291a}.gst-scheduled{background:#2e2705}.gst-missing{background:#33191a}
   .gst-banner{background:#33260f;border-color:#8a5a14}.gst-needs-verification{color:#ff8a80}
 }
+.when summary{cursor:pointer;list-style:none;text-decoration:underline dotted;text-underline-offset:3px}
+.when summary::-webkit-details-marker{display:none}
+.when code{display:block;margin-top:2px;font-size:11px;word-break:break-all}
