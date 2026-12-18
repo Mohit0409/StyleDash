@@ -10,7 +10,7 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 - **Another change is waiting to be deployed** (delivery request screens, branch `dev/delivery-requests-ux-20261218`, shop pages only). Whichever of the two goes second is refused until it is rebuilt.
 
 ## What changes (admin only)
-- Orders: 50 per page (25 or 100 if you choose), search as you type over all orders, quick filters with counts, date ranges, a strip with today's orders and COD to collect.
+- Orders: 25 per page (50 or 100 if you choose), search as you type over all orders, quick filters with counts, date ranges, a strip with today's orders and COD to collect.
 - Order cards: shorter, with a status timeline, one clear next-step button, the rest under "More".
 - A confirmation before cancelling, refunding or marking money collected.
 - Menu in groups; on a phone it opens from the button.
@@ -73,8 +73,8 @@ cd /opt/vibe4you-production && sha256sum --quiet -c .migration/artifact-files-re
 ```
 
 ## Browser check (admin)
-Close old admin tabs, open a new one, sign in and press Ctrl+F5. **An admin page left open from before the deploy shows only the first 50 orders until it is reloaded.**
-1. Orders opens with 50 orders and page numbers. The order total matches the number of orders you expect.
+Close old admin tabs, open a new one, sign in and press Ctrl+F5. **An admin page left open from before the deploy shows only the first 25 orders until it is reloaded.**
+1. Orders opens with 25 orders and page numbers. The order total matches the number of orders you expect.
 2. Search a customer's name, then a phone number: the right order appears.
 3. Open each quick filter; the number on it matches the list.
 4. On one card: WhatsApp, Edit Address, Add/Edit Tracking ID, Payment Receipt (PDF) and Keep order (if shown) are still there.
@@ -87,6 +87,8 @@ cd /root/admord && ./ADMORD_DEPLOY.sh --rollback <rollback_snapshot path from st
 #   prompt: Type ROLLBACK ADMORD RELEASE to continue:
 ```
 Run nothing else on the server while a rollback is in progress. It refuses, changing nothing, if a later release has been deployed. Success line: `ADMORD_ROLLBACK=PASS ...`. Reload the admin page afterwards.
+
+**If the connection or power drops in the middle of a deploy** and the admin page does not start, run nothing else: `--rollback` refuses a half-finished install. Keep the output and the folder `/var/backups/vibe4you-production/release-snapshots/v4y-admord-*` and get the old files restored by hand from it. Running step C inside `tmux` protects against a dropped connection.
 
 ## Files
 | File | SHA-256 |

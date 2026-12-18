@@ -1,0 +1,72 @@
+# Tester review: V4Y-ADMORD-20261218
+
+**TASK:** Independent test of the admin Orders list release (phases 1 to 3; item 3.6 was investigation only)
+**ROLE:** Tester
+**BASE COMMIT:** a76c18e
+**TESTED COMMIT:** c6b7d8f (release content), package in 42901b7
+**FILES CHANGED:** this file only
+
+**Hashes checked (match the files on disk)**
+- Payload `cf807e9c716243432fa2f7915623125d9fb7235b67c3c1820fed5289e50f384f`
+- ADMORD_DEPLOY.sh `e51951972a118d8089e56ccba2e038db5ac993d02072bdbdb517dd166ebd0246`
+- ADMORD_PREFLIGHT_READONLY.sh `0d80a8f8b23aef57ec5e8556b8d7e7c18e30ec6a2cf6fe4b8b14a23adfd5e795`
+
+## RESULT: PASS
+
+Nothing found that changes money or order behaviour, or that should block the release code. Defect 1 means requirement 3.2 is only partly met. Fix defect 2 (runbook) before the owner follows the browser check.
+
+## TESTS
+All on synthetic orders in a sandbox on 127.0.0.1. No server was contacted.
+
+- **Package:** payload's five files equal c6b7d8f byte for byte; the four replaced files' baselines equal the rows in the saved live manifest; `check_package.py` 30/30.
+- **Node:** 23/23.
+- **Python:** 349 tests, 50 not passing; baseline 338, 48 not passing. The only two extra names were 30 s timeouts in `test_surgical_release_integration` under parallel load; that module alone passed 7/7. No new failure.
+- **Baseline vs candidate, 19 orders:** every old card button still present (only "Print Label" added); the rupee amounts on each card are the same.
+- **Confirmations:** bulk (delivered, confirmed, cancelled; Cancel and Escape), Cancel Order, Cashfree refund, Razorpay refund, external refund, replace, COD collect, cancellation fee, keep order, manual payment, tracking: dismissing wrote nothing. The More-menu dialogs name the order, customer, amount and provider.
+- **Bulk confirm:** only the eligible orders were PATCHed; skipped ones were listed. Client transition rules match `update_order_status`.
+- **Paging and filters:** 78 orders over 4 pages, no gap or duplicate; each chip count equals its list; date ranges and search (reference, phone with spaces or +91, alternate phone, tracking, product, name) behaved.
+- **Layout:** no page overflow at 360, 700, 1000, 1366 px on Orders (cards, list, More open). All 19 sections opened from the menu without errors. Tables on phones still scroll inside their panel.
+- **Labels:** PDF pages 50 x 75 mm, one per label, long fields continue on further labels with no clipping; 1002 generated QR codes decoded correctly.
+- **Speed (this PC):** 300 orders: old list 9.1 s for 250 rows, new 2.3 s for 25 rows; 1500 orders 3.1 s.
+
+## DEFECTS (none blocking)
+
+**1. Medium: quick filters and Cards/List toggle are not pinned (requirement 3.2).**
+Reproduce: Orders, scroll down 4000 px. The search box stays (bottom at 53 px); `.order-chips` and `.order-view` are at about -3200 px.
+Where: only `.admin-bar` is sticky (`server/admin/admin.css:143`); `.order-chips` (`:120`) and `.order-view` (`:99`) are inside `#content` (`server/admin/admin.js:2083`). Needs a fix or the owner's acceptance.
+
+**2. Medium (documents): the runbook gives the wrong page size.**
+It says 50 per page, "Orders opens with 50 orders", and an old open page shows "the first 50". The default is 25 (`server/admin/admin.js:14`, `scripts/order_list.py:13`); the sandbox showed "Showing 1–25 of 78". An owner following step 1 could think the deploy failed and roll back.
+Where: `dist/RUNBOOK.md` lines 13, 76, 77 and the same lines of `templates/RUNBOOK.template.md`. Correcting it changes SHA256SUMS, not the three hashes above.
+
+**3. Low: a late "Select all N matching" answer is applied to a different filter.**
+Reproduce: delay the `idsOnly=1` request (I used 9 s), tick "Select all on this page", tap "Select all 58 matching orders", then tap the "To pack" chip. The list shows 8 orders but "58 selected / All 58 matching orders are selected".
+Where: `server/admin/admin.js:1975` `selectAllMatchingOrders` does not check `orderRequest`. The bulk confirmation still lists every reference before writing.
+
+**4. Low: bulk cancel does not mention a kept COD booking amount.**
+Reproduce: select a COD order with `codAdvancePaid` in packed or out for delivery (fixture SD-FIX-OUTFOR), bulk "cancelled". The dialog says only "Nothing is refunded by this action" and lists references. The single-order dialog does say the booking amount is not returned.
+Where: `server/admin/admin.js:1287`.
+
+**5. Low: "Cancel Order" on a paid Cashfree order asks for a reason, then the server refuses.**
+The dialog says "Cancelling sends no money back"; on submit the server answers `cashfree_refund_required` (`scripts/termux-admin-server.py:2091`), so nothing changes. The button existed before; the new wording (`server/admin/admin.js:253`) suggests the cancel will go through. Confirmed by reading the code, not by submitting.
+
+## KNOWN RISKS
+
+**What `check_package.py` stands in for, so it is not tested:** root and terminal checks, `flock`, `runuser` readability, file owner and mode (`stat` is faked, `install -o/-g` is removed), systemd stop/start, the fresh backup, and the preflight inside the deploy (run separately, with `systemctl`, `ss`, `df` and the Python version faked). In the deploy flow the post-checks are faked; they are tested separately with `ss` and `systemctl` faked.
+
+**Not verified**
+- Python 3.14.4 (tests ran on 3.12; the deploy script compiles and imports the new code on the server before stopping anything).
+- Real order data. Orders older than the newest 250 are now rendered for the first time; the deploy's read-only check covers the list rules, not the per-card build of those old records.
+- Printing on the Niimbot B1, scanning a printed label, real phones (long-press, `tel:`), Safari.
+- "Bill linked" with a really uploaded bill (only the unit tests of the rule and the "No bill" badge in the sandbox).
+- The custom date fields while editing only the day of a complete date (the list redraws on each change).
+
+**Behaviour to know:** "To confirm" and the Orders menu badge include unfinished (payment pending) checkouts. Only Orders has a menu badge. An admin page left open from before the deploy lists 25 orders until reloaded.
+
+## MANUAL ACTION REQUIRED
+- Owner: accept defect 1 or have it fixed.
+- Developer: correct the runbook (defect 2) before deployment.
+- Owner, after deploy: the runbook browser check, plus one printed label.
+
+## NEXT ROLE
+Manager (release decision, together with `reviews/SECURITY.md`).
