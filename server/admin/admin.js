@@ -223,6 +223,28 @@ function moneySummaryLines(order,kind){
   return lines;
 }
 const noteField=lines=>({type:'note',lines});
+// Why a selected order is left out of a bulk change; '' when it can be sent. The server still decides.
+function bulkSkipReason(order,target){
+  const words=value=>String(value||'').replaceAll('_',' ');
+  if(!order)return 'no longer in the list: refresh and select again';
+  if(order.isPaymentTestOrder===true||order.fulfillmentRequired===false)return 'payment test order';
+  if(order.status===target)return `already ${words(target)}`;
+  if(target==='cancelled'){
+    if(order.externalPayment)return 'paid outside the website: use Refund & Cancel on the order';
+    if(isPaidOnlineOrder(order)||isRefundableCodAdvance(order)||(order.paymentMethod==='cashfree'&&order.paymentStatus==='paid'))return 'money was received: refund it from the order';
+    if(['upi','card'].includes(order.paymentMethod)&&order.paymentStatus!=='refunded')return 'online payment not refunded';
+    // An unfinished checkout has no button on its card, but the server does allow cancelling it.
+    if(order.status==='payment_pending')return '';
+  }
+  if(orderActions(order).includes(target))return '';
+  if(order.cancellationRequest?.status==='requested')return 'the customer asked to cancel';
+  return `cannot go from ${words(order.status)} to ${words(target)}`;
+}
+function planBulkOrders(ids,records,target){
+  const eligible=[],skipped=[];
+  for(const id of ids){const reason=bulkSkipReason(records.get(id),target);if(reason)skipped.push({id,reason});else eligible.push(id);}
+  return {eligible,skipped};
+}
 // ADMIN-DISPLAY-HELPERS-END
 
 // Private-admin click-to-chat only. No automatic messaging or third-party SDK.
@@ -777,9 +799,9 @@ async function feeCollectionMethodFor(title){
   const values=await formDialog(title,[{name:'collectionMethod',label:'Rs 50 was actually collected via',type:'select',required:true,options:[{value:'cash',label:'Cash'},{value:'upi_at_delivery',label:'UPI at delivery'}]}],'Mark Fee Paid');
   return values?.collectionMethod||null;
 }
-async function cancellationReasonFor(summary=[]){
+async function cancellationReasonFor(summary=[],title='Cancel order',submitLabel='Cancel Order'){
   const options=['Product unavailable','Size/color unavailable','Store unable to fulfil','Customer requested cancellation','Duplicate order','Delivery not serviceable','Other'].map(value=>({value,label:value}));
-  const values=await formDialog('Cancel order',[...(summary.length?[noteField(summary)]:[]),{name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},{name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:500}],'Cancel Order');
+  const values=await formDialog(title,[...(summary.length?[noteField(summary)]:[]),{name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},{name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:500}],submitLabel);
   if(!values)return null;
   const type=String(values.reasonType||'').trim(),details=String(values.details||'').trim();
   if(type==='Other'&&!details)throw new Error('Enter the cancellation reason in Additional details.');
@@ -1100,6 +1122,33 @@ async function bulkSetProductCommission(ids){
   for(const id of ids)bulkSelection.delete(`products:${id}`);
   status(`Bulk commission saved: ${result.updatedCount} of ${result.selectedCount} selected product(s) changed to ${(basis/100).toFixed(2)}% (${override===null?'default':'custom'}).${result.unchangedCount?' '+result.unchangedCount+' already matched.':''}`);
 }
+// Confirm the list first, skip what cannot move, and say afterwards what did not change.
+async function bulkOrderTransition(ids,target){
+  const records=new Map((orderAllMatching||currentOrders).map(order=>[order.id,order]));
+  const {eligible,skipped}=planBulkOrders(ids,records,target);
+  const label=target.replaceAll('_',' ');
+  const many=count=>`${count} order${count===1?'':'s'}`;
+  const skippedLines=skipped.length?[`Skipped, will not change (${skipped.length}):`,...skipped.map(item=>`${item.id} — ${item.reason}`)]:[];
+  if(!eligible.length){
+    await formDialog(`No selected order can be marked ${label}`,[noteField(skippedLines)],'Close');
+    return false;
+  }
+  const lines=[...eligible,...skippedLines];
+  let reason=null;
+  if(target==='cancelled'){
+    reason=await cancellationReasonFor(['Nothing is refunded by this action.',...lines],`Cancel ${many(eligible.length)}?`,`Cancel ${many(eligible.length)}`);
+    if(!reason)return false;
+  }else if(!await formDialog(`Mark ${many(eligible.length)} as ${label}?`,[noteField(lines)],'Confirm'))return false;
+  let succeeded=0;const failures=[];
+  for(const id of eligible){
+    try{await api(`/api/admin/orders/${encodeURIComponent(id)}/status`,{method:'PATCH',body:JSON.stringify({status:target,...(reason?{reason}:{})})});succeeded+=1;bulkSelection.delete(`orders:${id}`);}
+    catch(cause){failures.push(`${id} — ${cause.message}`);}
+  }
+  status(`${succeeded} of ${ids.length} selected order(s) marked ${label}.`);
+  // A dialog, because reloading the list clears the page's message line.
+  if(failures.length||skipped.length)await formDialog(`${succeeded} of ${many(ids.length)} updated`,[noteField([...(failures.length?[`Failed (${failures.length}):`,...failures]:[]),...skippedLines])],'Close');
+  return true;
+}
 async function bulkTransition(resource){
   const ids=[...bulkSelection].filter(value=>value.startsWith(`${resource}:`)).map(value=>value.slice(resource.length+1));
   const target=document.querySelector(`[data-bulk-target="${resource}"]`)?.value;
@@ -1146,10 +1195,7 @@ async function bulkTransition(resource){
     status(`${setting.label}: ${result.changed} of ${result.updated} product(s) changed; ${result.unchanged} already had that setting.`);
     return;
   }
-if(resource==='orders'&&target==='cancelled'){
-    const refundRequired=ids.map(id=>currentOrders.find(order=>order.id===id)).filter(order=>isPaidOnlineOrder(order)||isRefundableCodAdvance(order));
-    if(refundRequired.length)throw new Error('Captured payments must be refunded and cancelled individually so each real Razorpay refund is explicitly confirmed.');
-  }
+if(resource==='orders')return bulkOrderTransition(ids,target);
   let reason=null;if(target==='cancelled')reason=await cancellationReasonFor();else if(target==='REJECTED'||target==='SUSPENDED')reason=await reasonFor(`Enter the ${target.toLowerCase()} reason`);if((target==='cancelled'||target==='REJECTED'||target==='SUSPENDED')&&!reason)return;
   const route={orders:id=>`/api/admin/orders/${encodeURIComponent(id)}/status`,vendors:id=>`/api/admin/vendors/${encodeURIComponent(id)}`,products:id=>`/api/admin/shop-products/${encodeURIComponent(id)}`,requests:id=>`/api/admin/shop-product-requests/${encodeURIComponent(id)}`,customers:id=>`/api/admin/customers/${encodeURIComponent(id)}`,inventory:id=>`/api/admin/inventory/${encodeURIComponent(id)}`}[resource];
   if(!route)throw new Error('Unsupported bulk action.');let succeeded=0;const failures=[];

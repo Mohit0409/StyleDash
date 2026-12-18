@@ -16,7 +16,9 @@ const context = {};
 const phoneStart = script.indexOf('function normalizeWhatsAppPhone(');
 const phoneEnd = script.indexOf('function whatsAppContact(');
 const reasonsLine = script.split('\n').find(line => line.startsWith('const KEEP_ORDER_REASONS='));
-vm.runInNewContext([escapeLine, reasonsLine, script.slice(phoneStart, phoneEnd), script.slice(start, end)].join('\n'), context);
+const actionsStart = script.indexOf('function orderActionLabel(');
+const actionsEnd = script.indexOf('function orderActionButton(');
+vm.runInNewContext([escapeLine, reasonsLine, script.slice(actionsStart, actionsEnd), script.slice(phoneStart, phoneEnd), script.slice(start, end)].join('\n'), context);
 const value = expression => vm.runInContext(expression, context);
 
 test('stored UTC times are shown in India time', () => {
@@ -109,6 +111,51 @@ test('an open cancellation request stays on the card; a closed one moves to hist
 test('history text is escaped', () => {
   const html = context.orderHistoryMarkup({ changeHistory: [{ type: 'address_changed', at: '2026-12-12T08:00:00Z', reason: '<img>' }] });
   assert.ok(!html.includes('<img>'));
+});
+
+const confirmed = (extra = {}) => ({ id: 'SD-1', status: 'confirmed', paymentStatus: 'pending', paymentMethod: 'cod', address: { name: 'Asha' }, ...extra });
+
+test('a bulk change skips orders that cannot move and says why', () => {
+  const records = new Map([
+    ['OK', confirmed()],
+    ['DONE', confirmed({ status: 'packed' })],
+    ['DELIVERED', confirmed({ status: 'delivered' })],
+    ['ASKED', confirmed({ cancellationRequest: { status: 'requested' } })],
+    ['TEST', confirmed({ isPaymentTestOrder: true })],
+  ]);
+  const plan = context.planBulkOrders(['OK', 'DONE', 'DELIVERED', 'ASKED', 'TEST', 'GONE'], records, 'packed');
+  assert.deepEqual(Array.from(plan.eligible), ['OK']);
+  assert.deepEqual(Array.from(plan.skipped, item => item.reason), ['already packed', 'cannot go from delivered to packed',
+    'the customer asked to cancel', 'payment test order', 'no longer in the list: refresh and select again']);
+});
+
+test('a bulk cancel never includes money that must be refunded', () => {
+  const skip = extra => context.bulkSkipReason(confirmed(extra), 'cancelled');
+  assert.equal(skip({}), '');
+  assert.match(skip({ paymentMethod: 'upi', paymentStatus: 'paid' }), /refund it/);
+  assert.match(skip({ paymentMethod: 'cashfree', paymentStatus: 'paid' }), /refund it/);
+  assert.match(skip({ codAdvancePaid: true }), /refund it/);
+  assert.match(skip({ externalPayment: true, paymentStatus: 'paid' }), /Refund & Cancel/);
+  assert.match(skip({ status: 'payment_pending', paymentMethod: 'upi' }), /not refunded/);
+  assert.equal(skip({ status: 'payment_pending', paymentMethod: 'cashfree' }), '');
+});
+
+test('each confirmation states the order, customer, exact amount and route', () => {
+  const lines = (kind, extra) => context.moneySummaryLines(confirmed({ grandTotal: 649, ...extra }), kind).join('\n');
+  assert.match(lines('cashfree'), /Order: SD-1\nCustomer: Asha\nRefund amount: Rs 649\nThis refund goes through Cashfree\./);
+  assert.match(lines('razorpay', { codAdvancePaid: true, codAdvanceAmount: 50 }), /Rs 50\n.*Razorpay, not Cashfree/);
+  assert.match(lines('external', { externalPayment: { amountPaise: 64950 } }), /Rs 649\.50\nNot through Cashfree/);
+  assert.match(lines('replace'), /Rs 0\. The Rs 649 already paid moves/);
+  assert.match(lines('cancel'), /Rs 0\. Cancelling sends no money back/);
+  assert.match(lines('cancel', { codAdvancePaid: true, codAdvanceAmount: 50 }), /Rs 50 COD booking amount is not returned/);
+});
+
+test('quick chips show each count and mark the active one', () => {
+  const html = context.orderChipsMarkup({ needs_tracking: 3, gst_missing: 0 }, 'needs_tracking');
+  assert.match(html, /data-quick="needs_tracking" aria-pressed="true">Needs tracking ID <strong>3</);
+  assert.match(html, /data-quick="gst_missing" aria-pressed="false">GST missing <strong>0</);
+  assert.match(context.orderDateMarkup({ range: 'custom', from: '2026-12-01', to: '' }), /value="2026-12-01"/);
+  assert.doesNotMatch(context.orderDateMarkup({ range: 'today', from: '', to: '' }), /type="date"/);
 });
 
 test('order dates keep the full stored value on hover and on tap', () => {
