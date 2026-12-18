@@ -14,7 +14,7 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 | Where | Change |
 |---|---|
 | Returns page (`/returns`) | New "Outside Neemuch" box; the first paragraph now says which rules are for Neemuch |
-| Delivery Requests page | One line above the pay details: damaged, fake or wrong only, unboxing video, within 2 days |
+| Delivery Requests page | One line under the pay button: damaged, fake or wrong only, unboxing video, within 2 days |
 | Server files | `server/index.html` replaced, 56 renamed page files added (old ones stay), manifest rows updated |
 | Admin, server programs, database, payments, prices | No change. The admin service restarts once, to prove it starts on the new file list |
 

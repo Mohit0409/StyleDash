@@ -337,6 +337,9 @@ def check_flow(work: Path, base: dict[str, bytes]) -> None:
             list(pool.map(failing, (("checks", "failed post-checks", {"CHECKS_FAIL": "1"}),
                                     ("start", "a new admin that does not start", {"ADMIN_FAILS": "1"}))))
 
+    def add_page_file(paths):
+        (paths["app"] / f"server/assets/{BUILD.MAIN}{BUILD.NEW_TAG}.js").write_bytes(b"// already here\n")
+
     def change_live(paths):
         (paths["app"] / "admin/serve.py").write_bytes(b"# changed\n")
 
