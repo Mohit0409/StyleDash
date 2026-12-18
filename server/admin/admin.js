@@ -279,6 +279,89 @@ function planBulkOrders(ids,records,target){
   for(const id of ids){const reason=bulkSkipReason(records.get(id),target);if(reason)skipped.push({id,reason});else eligible.push(id);}
   return {eligible,skipped};
 }
+// QR code for an order reference: version 1 (21x21), error correction M, alphanumeric, mask 0, up to 20 characters.
+const QR_ALPHABET='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+function qrModules(text){
+  const value=String(text??'');
+  if(!value||value.length>20||[...value].some(character=>!QR_ALPHABET.includes(character)))return null;
+  const bits=[];const push=(number,length)=>{for(let i=length-1;i>=0;i--)bits.push((number>>>i)&1);};
+  push(2,4);push(value.length,9);
+  for(let i=0;i<value.length;i+=2){
+    const first=QR_ALPHABET.indexOf(value[i]);
+    if(i+1<value.length)push(first*45+QR_ALPHABET.indexOf(value[i+1]),11);else push(first,6);
+  }
+  push(0,Math.min(4,128-bits.length));
+  while(bits.length%8)bits.push(0);
+  const data=[];for(let i=0;i<bits.length;i+=8)data.push(parseInt(bits.slice(i,i+8).join(''),2));
+  for(let pad=0;data.length<16;pad++)data.push(pad%2?0x11:0xEC);
+  // Reed-Solomon over GF(256): 10 check bytes
+  const multiply=(x,y)=>{let z=0;for(let i=7;i>=0;i--){z=(z<<1)^((z>>>7)*0x11D);z^=((y>>>i)&1)*x;}return z;};
+  const divisor=Array(10).fill(0);divisor[9]=1;
+  for(let i=0,root=1;i<10;i++,root=multiply(root,2))for(let j=0;j<10;j++){divisor[j]=multiply(divisor[j],root);if(j<9)divisor[j]^=divisor[j+1];}
+  const check=Array(10).fill(0);
+  for(const byte of data){const factor=byte^check.shift();check.push(0);divisor.forEach((coefficient,i)=>{check[i]^=multiply(coefficient,factor);});}
+  const words=[...data,...check];
+  const size=21,dark=Array.from({length:size},()=>Array(size).fill(false)),fixed=Array.from({length:size},()=>Array(size).fill(false));
+  const set=(x,y,on)=>{dark[y][x]=on;fixed[y][x]=true;};
+  for(let i=0;i<size;i++){set(6,i,i%2===0);set(i,6,i%2===0);}
+  for(const [cx,cy] of [[3,3],[17,3],[3,17]])for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){
+    const x=cx+dx,y=cy+dy,ring=Math.max(Math.abs(dx),Math.abs(dy));
+    if(x>=0&&x<size&&y>=0&&y<size)set(x,y,ring!==2&&ring!==4);
+  }
+  const format=i=>((0x5412>>>i)&1)===1; // level M, mask 0
+  for(let i=0;i<6;i++)set(8,i,format(i));
+  set(8,7,format(6));set(8,8,format(7));set(7,8,format(8));
+  for(let i=9;i<15;i++)set(14-i,8,format(i));
+  for(let i=0;i<8;i++)set(size-1-i,8,format(i));
+  for(let i=8;i<15;i++)set(8,size-15+i,format(i));
+  set(8,size-8,true);
+  let index=0;
+  for(let right=size-1;right>=1;right-=2){
+    if(right===6)right=5;
+    for(let step=0;step<size;step++)for(let side=0;side<2;side++){
+      const x=right-side,y=((right+1)&2)===0?size-1-step:step;
+      if(fixed[y][x])continue;
+      const on=index<words.length*8&&((words[index>>>3]>>>(7-(index&7)))&1)===1;
+      index++;
+      dark[y][x]=on!==((x+y)%2===0);
+    }
+  }
+  return dark;
+}
+function qrSvg(text){
+  const modules=qrModules(text);
+  if(!modules)return '';
+  let path='';
+  modules.forEach((row,y)=>row.forEach((on,x)=>{if(on)path+=`M${x} ${y}h1v1h-1z`;}));
+  return `<svg class="label-qr" viewBox="-4 -4 29 29" shape-rendering="crispEdges" role="img" aria-label="QR code for ${escapeText(text)}"><path d="${path}" fill="#000"/></svg>`;
+}
+// Why an order gets no shipping label; '' when one can be printed.
+function labelSkipReason(order){
+  if(!order)return 'no longer in the list';
+  if(order.isPaymentTestOrder===true||order.fulfillmentRequired===false)return 'payment test order';
+  if(order.status==='cancelled')return 'cancelled';
+  if(order.status==='delivered')return 'already delivered';
+  if(order.cancellationRequest?.status==='requested')return 'the customer asked to cancel';
+  if(order.paymentStatus==='refunded'||['submitting','submitted','processing','uncertain'].includes(order.refundRequest?.status))return 'refunded or being refunded';
+  const settled=order.paymentStatus==='paid'||(order.paymentMethod==='cod'&&order.paymentStatus==='pending');
+  return settled&&!['payment_pending','payment_review_required'].includes(order.status)?'':'payment not confirmed';
+}
+// What is printed. The amount to collect is the same figure as the card's "Collect COD Balance" button.
+function shippingLabel(order){
+  const address=order.address||{};
+  const cod=order.paymentMethod==='cod'&&order.paymentStatus==='pending';
+  const tracking=String(order.trackingId||'').trim();
+  return {
+    ref:String(order.id),
+    name:String(address.name||'Name missing'),
+    phone:[address.phone,address.alternatePhone].filter(Boolean).join(' / ')||'Phone missing',
+    address:[address.street,address.city,address.state].map(part=>titleCaseAddress(String(part||'').trim())).filter(Boolean).join(', ')||'Address missing',
+    pincode:String(address.pincode||'').trim()?`PIN ${String(address.pincode).trim()}`:'PIN missing',
+    codHeading:cod?'Cash on delivery':'Paid',
+    codText:cod?`COLLECT ₹${rupeesText(order.codAmountDue||order.grandTotal)}`:'Collect nothing',
+    courier:tracking?`Tracking: ${tracking}`:order.deliveryMethod==='outstation'?'Courier: no tracking ID yet':'Local delivery',
+  };
+}
 // ADMIN-DISPLAY-HELPERS-END
 
 // Private-admin click-to-chat only. No automatic messaging or third-party SDK.
@@ -1157,7 +1240,7 @@ const BULK_PRODUCT_FEATURE_ACTIONS={
   'try-at-home-enable':{feature:'tryAtHomeEnabled',enabled:true,label:'Enable Try at Home'},
   'try-at-home-disable':{feature:'tryAtHomeEnabled',enabled:false,label:'Disable Try at Home'},
 };
-function bulkToolbar(resource,statuses){return `<div class="actions bulk-toolbar"><label class="bulk-select bulk-select-all"><input type="checkbox" id="bulk-select-all-${resource}" data-bulk-select-all="${resource}"> ${resource==='products'||resource==='orders'?'Select all on this page':'Select all'}</label><span><strong id="bulk-count-${resource}">0</strong> selected</span><select data-bulk-target="${resource}"><option value="">Bulk action...</option>${statuses.map(value=>`<option value="${value}">${escapeText(resource==='products'&&value==='UNPUBLISH'?'Unpublish selected':resource==='products'&&value==='REMOVE'?'Remove selected (archive)':value==='SET_COMMISSION'?'Set commission':value==='SET_GST'?'Set GST / HSN':value.replaceAll('_',' '))}</option>`).join('')}${resource==='products'?Object.entries(BULK_PRODUCT_FEATURE_ACTIONS).map(([value,setting])=>`<option value="${value}">${escapeText(setting.label)}</option>`).join(''):''}</select><button data-action="bulk-transition" data-resource="${resource}">Apply once</button></div>`;}
+function bulkToolbar(resource,statuses){return `<div class="actions bulk-toolbar"><label class="bulk-select bulk-select-all"><input type="checkbox" id="bulk-select-all-${resource}" data-bulk-select-all="${resource}"> ${resource==='products'||resource==='orders'?'Select all on this page':'Select all'}</label><span><strong id="bulk-count-${resource}">0</strong> selected</span><select data-bulk-target="${resource}"><option value="">Bulk action...</option>${statuses.map(value=>`<option value="${value}">${escapeText(resource==='products'&&value==='UNPUBLISH'?'Unpublish selected':resource==='products'&&value==='REMOVE'?'Remove selected (archive)':value==='SET_COMMISSION'?'Set commission':value==='SET_GST'?'Set GST / HSN':value.replaceAll('_',' '))}</option>`).join('')}${resource==='products'?Object.entries(BULK_PRODUCT_FEATURE_ACTIONS).map(([value,setting])=>`<option value="${value}">${escapeText(setting.label)}</option>`).join(''):''}</select><button data-action="bulk-transition" data-resource="${resource}">Apply once</button>${resource==='orders'?'<button type="button" class="secondary" data-action="print-labels">Print labels</button>':''}</div>`;}
 function syncBulkSelectionUi(resource){const boxes=[...byId('content').querySelectorAll(`[data-bulk-select="${resource}"]`)];const selected=boxes.filter(box=>box.checked).length;const count=byId(`bulk-count-${resource}`);if(count)count.textContent=String(resource==='orders'&&orderAllMatching?orderAllMatching.length:selected);if(resource==='orders')syncOrderSelectBanner(boxes.length,selected);const selectAll=byId(`bulk-select-all-${resource}`);if(selectAll){selectAll.checked=boxes.length>0&&selected===boxes.length;selectAll.indeterminate=selected>0&&selected<boxes.length;selectAll.disabled=boxes.length===0;}}
 function addBulkControls(resource,statuses,selector){for(const key of [...bulkSelection])if(key.startsWith(`${resource}:`))bulkSelection.delete(key);const root=byId('content');root.querySelector('h2')?.insertAdjacentHTML('afterend',bulkToolbar(resource,statuses));const seen=new Set();root.querySelectorAll(selector).forEach(container=>{const id=resource==='orders'?container.querySelector('h3')?.textContent:container.querySelector('[data-id]')?.dataset.id;if(!id||seen.has(id))return;seen.add(id);container.insertAdjacentHTML('afterbegin',`<label class="bulk-select"><input type="checkbox" data-bulk-select="${resource}" value="${escapeText(id)}"> Select</label>`);});syncBulkSelectionUi(resource);}
 async function bulkSetProductCommission(ids){
@@ -1556,6 +1639,13 @@ byId('content').addEventListener('click', async event => {
     }
     if(action==='order-page'){orderPage=Number(button.dataset.page)||1;await reloadOrders();byId('content').scrollIntoView();return;}
     if(action==='order-select-matching'){await selectAllMatchingOrders();return;}
+    if(action==='print-label'){await openLabelView([button.dataset.id],new Map(currentOrders.map(order=>[order.id,order])));return;}
+    if(action==='print-labels'){
+      const ids=[...bulkSelection].filter(value=>value.startsWith('orders:')).map(value=>value.slice(7));
+      if(!ids.length)throw new Error('Select one or more orders first.');
+      if(ids.length>LABEL_LIMIT)throw new Error(`Print labels for at most ${LABEL_LIMIT} orders at a time.`);
+      await openLabelView(ids,await ordersForLabels(ids));return;
+    }
     if(action==='order-clear-selection'){clearOrderSelection();return;}
     if(action==='show-order'){await showOrder(button.dataset.id);return;}
     if(action==='create-owner') await createOwnerAccount();
@@ -1804,6 +1894,84 @@ function orderPagerMarkup(){
   if(totalPages<=1)return '';
   return `<nav class="order-pager" aria-label="Order pages"><button class="secondary" data-action="order-page" data-page="${page-1}"${page<=1?' disabled':''}>Previous</button><span>Page ${page} of ${totalPages}</span><button class="secondary" data-action="order-page" data-page="${page+1}"${page>=totalPages?' disabled':''}>Next</button></nav>`;
 }
+// Shipping labels, 50 x 75 mm (Niimbot B1). A preview covers the page; printing it prints only the labels.
+const LABEL_LIMIT=100;
+let labelPageRule=null,labelReturnFocus=null;
+// Fill labels top to bottom; what does not fit starts a second label instead of being shrunk.
+function buildLabels(sheet,data){
+  const made=[];
+  let body;
+  const start=()=>{
+    const label=document.createElement('section');label.className='ship-label';
+    label.innerHTML=`<div class="label-body"><p class="label-brand">Vibe4You · ${escapeText(data.ref)}<span> · 9/9</span></p></div>`;
+    sheet.append(label);made.push(label);body=label.firstElementChild;
+  };
+  const fits=()=>body.scrollHeight<=body.clientHeight;
+  const add=block=>{body.append(block);if(fits())return true;block.remove();if(body.children.length>1){start();body.append(block);if(fits())return true;block.remove();}return false;};
+  const line=(className,text)=>{const block=document.createElement('p');block.className=className;block.textContent=text;return block;};
+  const addText=(className,text)=>{
+    if(add(line(className,text)))return;
+    // Longer than a whole label: carry on word by word.
+    let block=line(className,'');body.append(block);
+    for(const word of text.split(/(?<=[\s,])/)){
+      const before=block.textContent;block.textContent=before+word;
+      if(!fits()&&before){block.textContent=before;start();block=line(className,word);body.append(block);}
+    }
+  };
+  start();
+  addText('label-to',data.name);
+  addText('label-phone',data.phone);
+  addText('label-address',data.address);
+  addText('label-pin',data.pincode);
+  const foot=document.createElement('div');foot.className='label-foot';
+  foot.innerHTML=`${qrSvg(data.ref)}<div><p class="label-small">${escapeText(data.codHeading)}</p><p class="label-cod">${escapeText(data.codText)}</p><p class="label-small">${escapeText(data.courier)}</p></div>`;
+  add(foot);
+  // The page number's room was reserved while filling, so writing it cannot push text off a label.
+  made.forEach((label,index)=>{label.querySelector('.label-brand span').textContent=made.length>1?` · ${index+1}/${made.length}`:'';});
+}
+function closeLabelView(){
+  const view=byId('label-view');
+  if(!view)return;
+  view.remove();
+  document.body.classList.remove('labels-open');
+  if(labelPageRule){labelPageRule.sheet.deleteRule(labelPageRule.index);labelPageRule=null;}
+  labelReturnFocus?.focus?.();
+}
+async function openLabelView(ids,orders){
+  const ready=[],skipped=[];
+  for(const id of ids){const reason=labelSkipReason(orders.get(id));if(reason)skipped.push(`${id} — ${reason}`);else ready.push(orders.get(id));}
+  if(!ready.length){await formDialog('No shipping label to print',[noteField(skipped)],'Close');return;}
+  closeLabelView();
+  const view=document.createElement('div');
+  view.id='label-view';view.setAttribute('role','dialog');view.setAttribute('aria-modal','true');view.setAttribute('aria-label','Shipping labels');
+  view.innerHTML=`<div class="label-tools"><strong></strong><button type="button" data-label-action="print">Print</button><button type="button" class="secondary" data-label-action="close">Close</button><p class="muted">In the print window choose your label printer: paper 50 × 75 mm, no margins, scale 100%.</p>${skipped.length?`<p class="error">No label for: ${escapeText(skipped.join('; '))}</p>`:''}</div><div class="label-sheet"></div>`;
+  labelReturnFocus=document.activeElement;
+  document.body.append(view);
+  document.body.classList.add('labels-open');
+  const sheet=view.querySelector('.label-sheet');
+  for(const order of ready)buildLabels(sheet,shippingLabel(order));
+  view.querySelector('.label-tools strong').textContent=`${sheet.children.length} label(s) for ${ready.length} order(s)`;
+  // Only while labels are open, so every other page still prints on normal paper.
+  const styles=[...document.styleSheets].find(item=>item.href&&item.href.includes('/admin.css'));
+  if(styles)labelPageRule={sheet:styles,index:styles.insertRule('@page { size: 50mm 75mm; margin: 0 }',styles.cssRules.length)};
+  view.addEventListener('click',event=>{
+    const action=event.target.closest('[data-label-action]')?.dataset.labelAction;
+    if(action==='print')window.print();
+    if(action==='close')closeLabelView();
+  });
+  view.querySelector('[data-label-action="print"]').focus();
+}
+document.addEventListener('keydown',event=>{if(event.key==='Escape')closeLabelView();});
+// Selected orders that are not on this page are fetched with the same filters.
+async function ordersForLabels(ids){
+  const found=new Map(currentOrders.map(order=>[order.id,order]));
+  for(let page=1,pages=1;page<=pages&&ids.some(id=>!found.has(id));page++){
+    const data=await api(`/api/admin/orders?${orderQuery({page:String(page),pageSize:'100'})}`);
+    pages=data.pagination.totalPages;
+    for(const order of data.orders)found.set(order.id,order);
+  }
+  return found;
+}
 async function selectAllMatchingOrders(){
   const data=await api(`/api/admin/orders?${orderQuery()}&idsOnly=1`);
   orderAllMatching=data.records;
@@ -1928,7 +2096,8 @@ function renderOrdersView(){
     const receiptButton=order.status==='delivered'&&!paymentTest?'<button class="secondary" data-action="download-order-receipt" data-id="'+escapeText(order.id)+'">Payment Receipt (PDF)</button>':'';
     const taxButtons=gstInvoiceReady&&!paymentTest&&['packed','out_for_delivery','delivered'].includes(order.status)?'<button class="secondary" data-action="issue-gst-invoice" data-id="'+escapeText(order.id)+'">Issue GST Invoice</button><button class="secondary" data-action="download-gst-invoice" data-id="'+escapeText(order.id)+'">Download GST Invoice</button>':'';
     const accountButton=order.orderSource==='manual'?`<button class="secondary" data-action="${String(order.userId||'').startsWith('manual_')?'link-manual-order':'unlink-manual-order'}" data-id="${escapeText(order.id)}">${String(order.userId||'').startsWith('manual_')?'Link to customer account':'Unlink'}</button>`:'';
-    const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${accountButton}${receiptButton}${taxButtons}${trackingButton}${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
+    const labelButton=labelSkipReason(order)?'':'<button class="secondary" data-action="print-label" data-id="'+escapeText(order.id)+'">Print Label</button>';
+    const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${accountButton}${receiptButton}${taxButtons}${trackingButton}${labelButton}${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
     const codAdvance=order.paymentMethod==='cod'&&Number(order.codAdvanceAmount||0)>0?`<div class="order-cancellation"><strong>COD advance</strong><span>Rs ${escapeText(order.codAdvanceAmount)} online ${order.codAdvancePaid===true?'paid':'pending'} | Rs ${escapeText(codDue)} due at delivery</span></div>`:'';
     return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong>${supplierBillBadge(order.supplierBill)}</div></div>${paymentTest?'':orderTimelineMarkup(order)}<div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
   }).join('');

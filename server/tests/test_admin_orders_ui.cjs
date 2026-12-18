@@ -179,3 +179,25 @@ test('timeline uses only recorded times and marks the current step', () => {
   const cancelled = structuredClone(context.orderTimeline({ status: 'cancelled', cancelledAt: at(14), statusHistory: history.slice(0, 2) }));
   assert.deepEqual(cancelled.map(s => [s.key, s.time]), [['placed', at(10)], ['confirmed', at(11)], ['cancelled', at(14)]]);
 });
+
+test('labels skip orders that must not ship and print the COD balance', () => {
+  const order = (extra = {}) => ({ id: 'SD-20261218-A1B2C3', status: 'packed', paymentMethod: 'cod', paymentStatus: 'pending',
+    grandTotal: 649, codAmountDue: 599, address: { name: 'Asha', phone: '9876543210', street: '12 MG road', city: 'neemuch', pincode: '458441' }, ...extra });
+  assert.equal(context.labelSkipReason(order()), '');
+  assert.equal(context.labelSkipReason(order({ status: 'cancelled' })), 'cancelled');
+  assert.equal(context.labelSkipReason(order({ status: 'delivered' })), 'already delivered');
+  assert.equal(context.labelSkipReason(order({ cancellationRequest: { status: 'requested' } })), 'the customer asked to cancel');
+  assert.equal(context.labelSkipReason(order({ paymentMethod: 'upi' })), 'payment not confirmed');
+  assert.equal(context.labelSkipReason(order({ paymentMethod: 'upi', paymentStatus: 'refunded' })), 'refunded or being refunded');
+  const label = context.shippingLabel(order());
+  assert.deepEqual([label.codHeading, label.codText, label.pincode, label.address],
+    ['Cash on delivery', 'COLLECT \u20b9599', 'PIN 458441', '12 MG Road, Neemuch']);
+  const paid = context.shippingLabel(order({ paymentMethod: 'cashfree', paymentStatus: 'paid', trackingId: 'D1' }));
+  assert.deepEqual([paid.codHeading, paid.codText, paid.courier], ['Paid', 'Collect nothing', 'Tracking: D1']);
+});
+test('QR code is made only for text that fits it', () => {
+  assert.equal(context.qrModules('SD-20261218-A1B2C3').length, 21);
+  assert.equal(context.qrModules('lower case'), null);
+  assert.equal(context.qrModules('X'.repeat(21)), null);
+});
+

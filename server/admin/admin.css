@@ -164,3 +164,30 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .order-timeline .step-current{border-top-color:#151515;color:#151515}
 .order-timeline .step-skipped{border-top-style:dashed}
 .order-timeline .step-cancelled{border-top-color:#dc2626;color:#8f1b1b}
+/* Shipping labels, 50 x 75 mm. */
+#label-view{position:fixed;inset:0;z-index:1200;overflow:auto;background:#e4e6df}
+body.labels-open{overflow:hidden}
+.label-tools{position:sticky;top:0;display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px;background:#fff;border-bottom:1px solid #dedfd9}
+.label-tools p{flex:1 1 100%;margin:0;overflow-wrap:anywhere}
+.label-sheet{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:12px;padding:16px}
+.ship-label{width:50mm;height:75mm;padding:3mm;overflow:hidden;background:#fff;color:#000;box-shadow:0 2px 8px #0003;font-family:Arial,Helvetica,sans-serif}
+.label-body{height:69mm;overflow:hidden;line-height:1.2}
+.label-body p{margin:0 0 1.2mm;color:#000;overflow-wrap:anywhere}
+.label-body .label-brand{padding-bottom:1mm;border-bottom:.3mm solid #000;font-size:7pt;font-weight:700}
+.label-to,.label-phone{font-size:11pt;font-weight:700}
+.label-address{font-size:9pt}
+.label-pin{font-size:13pt;font-weight:900}
+.label-foot{display:flex;align-items:center;gap:1mm;padding-top:1mm;border-top:.3mm solid #000}
+.label-qr{flex:none;width:19mm;height:19mm}
+.label-foot>div{min-width:0}
+.label-cod{font-size:11pt;font-weight:900}
+.label-small{font-size:7pt}
+@media print{
+body,body.labels-open{overflow:visible;background:#fff}
+body.labels-open>:not(#label-view){display:none!important}
+#label-view{position:static;overflow:visible;background:#fff}
+.label-tools{display:none}
+.label-sheet{display:block;padding:0}
+.ship-label{margin:0;box-shadow:none;break-after:page}
+.ship-label:last-child{break-after:auto}
+}
