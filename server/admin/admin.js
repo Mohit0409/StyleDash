@@ -326,8 +326,19 @@ function setNavOpen(open){
 byId('nav-toggle').addEventListener('click',()=>setNavOpen(true));
 byId('nav-backdrop').addEventListener('click',()=>setNavOpen(false));
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&document.body.classList.contains('nav-open'))setNavOpen(false);});
+// Orders are searched as you type; other sections still wait for the Search button.
+let searchTimer=0;
+byId('search').addEventListener('input',()=>{
+  clearTimeout(searchTimer);
+  if(activeTab!=='orders')return;
+  searchTimer=setTimeout(()=>{
+    if(activeTab!=='orders')return;
+    orderPage=1;
+    reloadOrders().then(()=>{if(byId('content').getBoundingClientRect().top<0)byId('content').scrollIntoView();}).catch(cause=>error(cause.message));
+  },300);
+});
 byId('search-form').addEventListener('submit', event => {
-  event.preventDefault();if(activeTab==='orders')orderPage=1;if(activeTab==='shop-products')shopProductPagination.page=1;if(activeTab==='customers')customerPage=1;loadTab(activeTab);
+  event.preventDefault();clearTimeout(searchTimer);if(activeTab==='orders')orderPage=1;if(activeTab==='shop-products')shopProductPagination.page=1;if(activeTab==='customers')customerPage=1;loadTab(activeTab);
 });
 byId('content').addEventListener('error', event => { const image=event.target.closest?.('.inventory-thumbnail'); if(!image)return; let sources=[]; try{sources=JSON.parse(decodeURIComponent(image.dataset.sources||''));}catch{} const next=Number(image.dataset.index||0)+1; if(next<sources.length){image.dataset.index=String(next);image.src=sources[next];return;} const fallback=document.createElement('span'); fallback.className='inventory-thumbnail-fallback'; fallback.setAttribute('role','img'); fallback.setAttribute('aria-label','Product image unavailable'); fallback.textContent='No image'; image.replaceWith(fallback); }, true);
 byId('content').addEventListener('change', event => {
@@ -1646,7 +1657,10 @@ async function loadTab(tab) {
     const searchLabels={orders:'orders, customers or products','outside-delivery':'requests, products, stores or destinations',vendors:'shops, owners or contact details','shop-products':'products, brands or shops','shop-product-requests':'products, shops or requests',inventory:'products, variants or sizes','product-reviews':'products, customers or review text','store-reviews':'stores, customers or review text',customers:'customers, email or mobile','customer-requests':'products, customers or mobile','payment-alerts':'alerts, orders or payment references',audit:'audit actions, targets or results'};
     if(searchLabels[tab])byId('search').placeholder=`Search ${searchLabels[tab]}`;
     byId('search-form').hidden=!['orders','outside-delivery','vendors','shop-products','shop-product-requests','inventory','product-reviews','store-reviews','customers','customer-requests','payment-alerts','audit'].includes(tab);
-    if(tab==='orders'){const [orders,invoiceSetup,external]=await Promise.all([api(`/api/admin/orders?${orderQuery()}`),api('/api/admin/invoicing/status'),api(`/api/admin/external-payments?month=${encodeURIComponent(externalPaymentMonth)}`)]);gstInvoiceReady=invoiceSetup.enabled===true;currentExternalPaymentReport=external.report;if(orderTicket===orderRequest&&activeTab==='orders')showOrders(orders);return;}
+    if(tab==='orders'){const [orders,invoiceSetup,external]=await Promise.all([api(`/api/admin/orders?${orderQuery()}`),api('/api/admin/invoicing/status'),api(`/api/admin/external-payments?month=${encodeURIComponent(externalPaymentMonth)}`)]);gstInvoiceReady=invoiceSetup.enabled===true;currentExternalPaymentReport=external.report;if(orderTicket===orderRequest&&activeTab==='orders')showOrders(orders);
+      // A newer search drew the list first: draw it again, now with the invoice and external payment details.
+      else if(activeTab==='orders'&&byId('content').querySelector('[aria-label="Order filters"]'))renderOrdersView();
+      return;}
     if(tab==='outside-delivery'){const outside=await api('/api/admin/outside-delivery-requests');deliveryTeam=Array.isArray(outside.team)?outside.team:null;renderOutsideDeliveryRequests(outside.requests);return;}
     if(tab==='customer-requests'){renderCustomerRequests((await api('/api/admin/customer-product-requests')).requests);return;}
     if(tab==='vendors'){renderVendors((await api('/api/admin/vendors')).applications);addBulkControls('vendors',['UNDER_REVIEW','APPROVED','REJECTED','ACTIVE','SUSPENDED'],'.card');return;}
