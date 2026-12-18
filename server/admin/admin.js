@@ -308,7 +308,24 @@ byId('totp-form').addEventListener('submit', async event => {
 });
 
 byId('logout').addEventListener('click', async () => { try { await api('/api/admin/logout',{method:'POST',body:'{}'}); } finally { location.reload(); } });
-byId('tabs').addEventListener('click', event => { const button=event.target.closest('[data-tab]'); if(!button)return; activeTab=button.dataset.tab; document.querySelectorAll('[data-tab]').forEach(item=>item.classList.toggle('active',item===button)); loadTab(activeTab); });
+byId('tabs').addEventListener('click', event => {
+  const button=event.target.closest('[data-tab]'); if(!button)return;
+  activeTab=button.dataset.tab;
+  document.querySelectorAll('[data-tab]').forEach(item=>{item.classList.toggle('active',item===button);item===button?item.setAttribute('aria-current','page'):item.removeAttribute('aria-current');});
+  setNavOpen(false);loadTab(activeTab);
+});
+// Narrow screens: the section list is a drawer. Wide screens show it as a sidebar and never open or close it.
+function setNavOpen(open){
+  const wasOpen=document.body.classList.contains('nav-open');
+  document.body.classList.toggle('nav-open',open);
+  byId('nav-toggle').setAttribute('aria-expanded',String(open));
+  byId('nav-backdrop').hidden=!open;
+  if(open)byId('tabs').querySelector('.active')?.focus();
+  else if(wasOpen)byId('nav-toggle').focus({preventScroll:true});
+}
+byId('nav-toggle').addEventListener('click',()=>setNavOpen(true));
+byId('nav-backdrop').addEventListener('click',()=>setNavOpen(false));
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&document.body.classList.contains('nav-open'))setNavOpen(false);});
 byId('search-form').addEventListener('submit', event => {
   event.preventDefault();if(activeTab==='orders')orderPage=1;if(activeTab==='shop-products')shopProductPagination.page=1;if(activeTab==='customers')customerPage=1;loadTab(activeTab);
 });
@@ -1709,8 +1726,17 @@ function orderQuery(extra={}){
   for(const [key,value] of Object.entries({...orderFilters,...extra}))if(value)params.set(key,value);
   return params.toString();
 }
+// How many orders wait to be confirmed, beside "Orders" in the menu. It comes with the list, so costs nothing extra.
+function showOrdersBadge(count){
+  const button=byId('tabs').querySelector('[data-tab="orders"]');
+  let badge=button.querySelector('.nav-badge');
+  if(!count){badge?.remove();return;}
+  if(!badge){badge=document.createElement('span');badge.className='nav-badge';button.append(badge);}
+  badge.textContent=String(count);badge.title=`${count} order(s) to confirm`;
+}
 function showOrders(data){
   orderMeta=data;
+  showOrdersBadge(data.counts?.to_confirm);
   orderPage=data.pagination.page;
   renderOrders(data.orders);
 }
