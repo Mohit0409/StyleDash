@@ -21,6 +21,9 @@ let orderAllMatching = null; // set when "Select all N matching orders" is on
 const ORDER_VIEW_KEY = 'v4yAdminOrderView';
 let orderView = (()=>{try{return localStorage.getItem(ORDER_VIEW_KEY)==='list'?'list':'cards';}catch{return 'cards';}})(); // remembered per browser
 const expandedOrders = new Set(); // list rows opened to their full card
+// Phones only: these two panels start folded so the orders are near the top. Wider screens always show them.
+let orderFiltersOpen = false;
+let externalReportOpen = false;
 let currentShopProducts = [];
 let shopProductStores = [];
 let shopProductFilter = 'all';
@@ -1482,6 +1485,13 @@ byId('content').addEventListener('click', async event => {
     if(action==='order-today'){await openOrderShortcut({range:orderFilters.range==='today'?'all':'today'});return;}
     if(action==='order-view'){orderView=button.dataset.view==='list'?'list':'cards';try{localStorage.setItem(ORDER_VIEW_KEY,orderView);}catch{}renderOrdersView();return;}
     if(action==='order-row'){setOrderExpanded(button.closest('.order-entry'),button.dataset.id,button.getAttribute('aria-expanded')!=='true');return;}
+    if(action==='order-filters-toggle'||action==='external-report-toggle'){
+      const panel=button.closest('.order-filters');
+      const open=panel.classList.contains('folded');
+      panel.classList.toggle('folded',!open);button.setAttribute('aria-expanded',String(open));
+      if(action==='order-filters-toggle')orderFiltersOpen=open;else externalReportOpen=open;
+      return;
+    }
     if(action==='order-page'){orderPage=Number(button.dataset.page)||1;await reloadOrders();byId('content').scrollIntoView();return;}
     if(action==='order-select-matching'){await selectAllMatchingOrders();return;}
     if(action==='order-clear-selection'){clearOrderSelection();return;}
@@ -1828,7 +1838,7 @@ function renderOrdersView(){
   const filtered=currentOrders;
   const {page,pageSize,total}=orderMeta.pagination;
   const first=total?(page-1)*pageSize+1:0,last=total?first+filtered.length-1:0;
-  const filters=`${orderChipsMarkup(orderMeta.counts,orderFilters.quick)}<section class="order-filters" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderMeta.facets.statuses||[],orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(orderMeta.facets.paymentStatuses||[],orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label>${orderDateMarkup(orderFilters)}<label>Per page<select data-order-page-size>${ORDER_PAGE_SIZES.map(size=>`<option value="${size}"${size===orderPageSize?' selected':''}>${size}</option>`).join('')}</select></label>${orderViewMarkup(orderView)}<div class="order-filter-summary"><span>Showing <strong>${first}–${last}</strong> of ${total} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
+  const filters=`${orderChipsMarkup(orderMeta.counts,orderFilters.quick)}<section class="order-filters${orderFiltersOpen?'':' folded'}" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderMeta.facets.statuses||[],orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(orderMeta.facets.paymentStatuses||[],orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label>${orderDateMarkup(orderFilters)}<label>Per page<select data-order-page-size>${ORDER_PAGE_SIZES.map(size=>`<option value="${size}"${size===orderPageSize?' selected':''}>${size}</option>`).join('')}</select></label>${orderViewMarkup(orderView)}<div class="order-filter-summary"><button type="button" class="secondary phone-toggle" data-action="order-filters-toggle" aria-expanded="${orderFiltersOpen}">Filters${activeFilterCount(orderFilters)?` (${activeFilterCount(orderFilters)})`:''}</button><span>Showing <strong>${first}–${last}</strong> of ${total} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
   const cards=filtered.map(order=>{
     const paymentTest=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
     const tone=statusTone(order.status);
@@ -1931,7 +1941,7 @@ function addOrderRow(card,order){
   const open=expandedOrders.has(order.id);
   const test=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
   const tracking=order.trackingId?`<span class="order-row-tracking">${escapeText(order.trackingId)}</span>`:order.needsTracking?'<span class="status-badge tone-rose">Missing</span>':'';
-  row.innerHTML=`<button type="button" class="order-row-main" data-action="order-row" data-id="${escapeText(order.id)}" aria-expanded="${open}"><strong class="order-row-ref">${escapeText(order.id)}</strong><span class="order-row-date">${escapeText(istDateTime(order.createdAt))}</span><span class="order-row-customer">${escapeText(order.address?.name||'-')}</span><strong class="order-row-amount">₹${escapeText(order.grandTotal)}</strong><span class="order-row-badges">${test?'<span class="status-badge tone-slate">TEST</span>':''}${statusBadge(order.status)}${statusBadge(order.paymentStatus)}${tracking}</span></button><div class="order-row-next"></div>`;
+  row.innerHTML=`<button type="button" class="order-row-main" data-action="order-row" data-id="${escapeText(order.id)}" aria-expanded="${open}"><strong class="order-row-ref">${escapeText(order.id)}</strong><span class="order-row-date">${escapeText(istDateTime(order.createdAt))}</span><span class="order-row-customer">${escapeText(order.address?.name||'-')}</span><strong class="order-row-amount">₹${escapeText(order.grandTotal)}</strong></button><span class="order-row-badges">${test?'<span class="status-badge tone-slate">TEST</span>':''}${statusBadge(order.status)}${statusBadge(order.paymentStatus)}${tracking}</span><div class="order-row-next"></div>`;
   const select=card.querySelector(':scope > .bulk-select');
   if(select)row.prepend(select);
   const next=primaryOrderButton(card,order);
@@ -1947,6 +1957,9 @@ function setOrderExpanded(entry,id,open){
   toggle?.setAttribute('aria-expanded',String(open));
   if(open)expandedOrders.add(id);else expandedOrders.delete(id);
 }
+function activeFilterCount(filters){
+  return ['status','payment','fulfillment','range'].filter(key=>filters[key]!==DEFAULT_ORDER_FILTERS[key]).length;
+}
 function orderViewMarkup(view){
   const button=(value,label)=>`<button type="button" data-action="order-view" data-view="${value}" aria-pressed="${view===value}">${label}</button>`;
   return `<div class="order-view" role="group" aria-label="Order view">${button('cards','Cards')}${button('list','List')}</div>`;
@@ -1955,7 +1968,8 @@ function renderExternalPaymentReport(report){
   const section=document.createElement('section');section.className='order-filters';section.setAttribute('aria-label','External payment reconciliation');
   const count=Number(report?.count||0),amount=Number(report?.amountPaise||0)/100;
   const rows=Array.isArray(report?.payments)?report.payments:[];
-  section.innerHTML=`<label>External payment month<input type="month" data-external-payment-month value="${escapeText(externalPaymentMonth)}"></label><div class="order-filter-summary"><strong>${escapeText(count)} verified payments · Rs ${escapeText(amount.toFixed(2))}${Number(report?.refundedPaise||0)>0?` · Refunded Rs ${escapeText((Number(report.refundedPaise)/100).toFixed(2))}`:''}</strong><small>${escapeText(report?.notice||'Operational reconciliation only.')}</small></div><details><summary>View payment references</summary><table><thead><tr><th>Payment date</th><th>Order</th><th>Customer</th><th>Method</th><th>Amount</th><th>Reference</th><th>Refunded</th></tr></thead><tbody>${rows.map(item=>`<tr><td>${escapeText(item.paymentDate)}</td><td>${escapeText(item.orderId)}</td><td>${escapeText(item.customer||'-')}</td><td>${escapeText(item.method)}</td><td>Rs ${escapeText((Number(item.amountPaise||0)/100).toFixed(2))}</td><td>${escapeText(item.reference)}</td><td>${item.refundedPaise?escapeText(`Rs ${(Number(item.refundedPaise)/100).toFixed(2)} · ${item.refundDate} · ${externalRefundMethodLabel(item.refundMethod)} · ${item.refundReference}`):'-'}</td></tr>`).join('')}</tbody></table>${rows.length?'':'<p>No external payments recorded for this month.</p>'}</details>`;
+  section.className='order-filters external-report'+(externalReportOpen?'':' folded');
+  section.innerHTML=`<button type="button" class="secondary phone-toggle external-toggle" data-action="external-report-toggle" aria-expanded="${externalReportOpen}">External payments: ${escapeText(count)} · Rs ${escapeText(amount.toFixed(2))}</button><label>External payment month<input type="month" data-external-payment-month value="${escapeText(externalPaymentMonth)}"></label><div class="order-filter-summary"><strong>${escapeText(count)} verified payments · Rs ${escapeText(amount.toFixed(2))}${Number(report?.refundedPaise||0)>0?` · Refunded Rs ${escapeText((Number(report.refundedPaise)/100).toFixed(2))}`:''}</strong><small>${escapeText(report?.notice||'Operational reconciliation only.')}</small></div><details><summary>View payment references</summary><table><thead><tr><th>Payment date</th><th>Order</th><th>Customer</th><th>Method</th><th>Amount</th><th>Reference</th><th>Refunded</th></tr></thead><tbody>${rows.map(item=>`<tr><td>${escapeText(item.paymentDate)}</td><td>${escapeText(item.orderId)}</td><td>${escapeText(item.customer||'-')}</td><td>${escapeText(item.method)}</td><td>Rs ${escapeText((Number(item.amountPaise||0)/100).toFixed(2))}</td><td>${escapeText(item.reference)}</td><td>${item.refundedPaise?escapeText(`Rs ${(Number(item.refundedPaise)/100).toFixed(2)} · ${item.refundDate} · ${externalRefundMethodLabel(item.refundMethod)} · ${item.refundReference}`):'-'}</td></tr>`).join('')}</tbody></table>${rows.length?'':'<p>No external payments recorded for this month.</p>'}</details>`;
   byId('content').querySelector('[data-action="create-manual-order"]').after(section);
 }
 function auditMoney(value){const amount=Number(value||0);return `Rs ${Number.isFinite(amount)?amount.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'0.00'}`;}

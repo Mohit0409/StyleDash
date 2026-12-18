@@ -103,20 +103,35 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .order-view button[aria-pressed=true]{background:#151515;border-color:#151515;color:#fff}
 .order-entry{min-width:0}
 .order-entry>.order-card{margin-top:6px}
-.order-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #e1e3dc;border-radius:12px;background:#fff;color:#151515;min-width:0}
-.order-row>.bulk-select{margin:0;font-size:0;width:auto}
-.order-row-main{flex:1;min-width:0;display:grid;grid-template-columns:minmax(110px,1.1fr) minmax(130px,1fr) minmax(90px,1fr) minmax(60px,auto) minmax(0,2fr);gap:8px;align-items:center;padding:4px 0;border:0;border-radius:0;background:none;color:inherit;font-size:13px;font-weight:500;text-align:left}
-.order-row-main>*{min-width:0;overflow-wrap:anywhere}
-.order-row-amount{text-align:right}
-.order-row-badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
-.order-row-tracking{font-size:12px;font-weight:800}
-.order-row-next button{padding:8px 11px;font-size:12px;white-space:nowrap}
+.order-row{display:grid;grid-template-columns:auto minmax(0,1fr) 300px 210px;grid-template-areas:"check main badges next";align-items:center;column-gap:10px;row-gap:6px;padding:8px 10px;border:1px solid #e1e3dc;border-radius:12px;background:#fff;color:#151515;min-width:0}
+.order-row>.bulk-select{grid-area:check;margin:0;font-size:0;width:auto}
+.order-row-main{grid-area:main;min-width:0;display:grid;grid-template-columns:minmax(150px,1.2fr) minmax(130px,1fr) minmax(0,1fr) 70px;grid-template-areas:"ref date customer amount";gap:8px;align-items:center;padding:4px 0;border:0;border-radius:0;background:none;color:inherit;font-size:13px;font-weight:500;text-align:left}
+.order-row-main>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.order-row-ref{grid-area:ref}
+.order-row-date{grid-area:date}
+.order-row-customer{grid-area:customer}
+.order-row-amount{grid-area:amount;text-align:right}
+.order-row-badges{grid-area:badges;display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0}
+.order-row-tracking{font-size:12px;font-weight:800;overflow-wrap:anywhere}
+.order-row-next{grid-area:next;justify-self:end;max-width:100%}
+.order-row-next button{padding:8px 11px;font-size:12px}
 .order-row-alert{font-size:11px;font-weight:800;color:#8f1b1b}
-@media(max-width:900px){.order-row{flex-wrap:wrap}.order-row-main{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"ref customer amount" "date badges badges";row-gap:4px}.order-row-ref{grid-area:ref}.order-row-customer{grid-area:customer}.order-row-amount{grid-area:amount}.order-row-date{grid-area:date;font-size:11px;color:#687064}.order-row-badges{grid-area:badges;justify-content:flex-end}.order-row-next{margin-left:auto}.order-row-next:empty{display:none}}
+@media(max-width:1100px){.order-row{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"check main main" "check badges next";row-gap:4px}.order-row-main{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"ref amount" "customer date";gap:2px 8px}.order-row-date{font-size:11px;color:#687064;text-align:right}.order-row-next{max-width:150px}.order-row-next button{padding:6px 9px;font-size:11px}}
 .order-chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
 .order-chip{padding:8px 12px;border:1px solid #cfd2ca;border-radius:999px;background:#fff;color:#151515;font-size:12px}
 .order-chip strong{margin-left:4px}
 .order-chip[aria-pressed=true]{background:#151515;border-color:#151515;color:#fff}
+@media(max-width:700px){.order-filters>label{flex-basis:130px}.order-tile{padding:7px 8px}.order-tile strong{font-size:16px}.order-chips{gap:6px}.order-chip{padding:6px 9px;font-size:11px}}
+.phone-toggle{display:none}
+@media(max-width:700px){
+.order-filters .phone-toggle{display:inline-block;padding:9px 12px;font-size:12px}
+.order-filters.folded>label,.order-filters.folded>details,.external-report.folded>.order-filter-summary{display:none}
+.order-filters>.external-toggle{flex:1 1 100%;text-align:left}
+.external-report.folded{padding:0;border:0;background:none}
+.bulk-toolbar{padding:8px 10px;gap:6px}
+.bulk-toolbar select{flex:1 1 140px;min-width:0}
+.order-row .status-badge{padding:2px 8px;font-size:10px}
+}
 .call-link{display:inline-block;margin-left:6px;padding:5px 12px;border:1px solid currentColor;border-radius:9px;color:inherit;font-size:12px;font-weight:800;text-decoration:none}
 .when summary{cursor:pointer;list-style:none;text-decoration:underline dotted;text-underline-offset:3px}
 .when summary::-webkit-details-marker{display:none}
