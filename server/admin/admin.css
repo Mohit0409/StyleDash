@@ -157,3 +157,10 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 #nav-toggle,#nav-backdrop{display:none}
 .admin-bar:has(.toolbar[hidden]){padding:4px 0}
 }
+.order-timeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px 6px;margin:12px 0 0;padding:0;list-style:none}
+.order-timeline li{display:grid;align-content:start;gap:1px;padding-top:6px;border-top:4px solid #dedfd9;color:#687064;font-size:11px;min-width:0}
+.order-timeline strong{font-size:11px}
+.order-timeline .step-done{border-top-color:#16a34a;color:#30332e}
+.order-timeline .step-current{border-top-color:#151515;color:#151515}
+.order-timeline .step-skipped{border-top-style:dashed}
+.order-timeline .step-cancelled{border-top-color:#dc2626;color:#8f1b1b}

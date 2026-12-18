@@ -202,6 +202,32 @@ function orderSummaryMarkup(meta,filters){
   const quick=(label,key,value=counts[key]??0)=>tile(label,value,`data-action="order-quick" data-quick="${key}"`,filters.quick===key);
   return `<div class="order-summary" role="group" aria-label="Order summary">${tile("Today's orders",summary.today??0,'data-action="order-today"',filters.range==='today')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
 }
+// Where an order is, with the times its history recorded. A time is never guessed: a step the order has
+// passed without one (or the branch it did not take, Preparing or Packed) shows a dash.
+const TIMELINE_STEPS=[['placed','Placed'],['confirmed','Confirmed'],['preparing','Preparing'],['packed','Packed'],['out_for_delivery','Out for delivery'],['delivered','Delivered']];
+function orderTimeline(order){
+  const times={};
+  for(const entry of Array.isArray(order.statusHistory)?order.statusHistory:[]){
+    // The first entry for a status is when it was reached; later notes repeat the current status.
+    if(entry?.status&&entry.timestamp&&!times[entry.status]&&!String(entry.note||'').startsWith('Customer cancellation requested'))times[entry.status]=entry.timestamp;
+  }
+  const current=TIMELINE_STEPS.findIndex(([key])=>key===order.status);
+  const reached=TIMELINE_STEPS.reduce((last,[key],index)=>times[key]?index:last,current);
+  const steps=TIMELINE_STEPS.map(([key,label],index)=>({key,label,time:times[key]||'',
+    state:key===order.status?'current':times[key]?'done':index<reached?'skipped':'upcoming'}));
+  if(order.status!=='cancelled')return steps;
+  return [...steps.filter(step=>step.time),{key:'cancelled',label:'Cancelled',time:times.cancelled||order.cancelledAt||'',state:'cancelled'}];
+}
+function shortIstTime(value,now=new Date()){
+  const date=parseStoredTime(value);
+  if(!date)return '';
+  const p=istParts(date),year=p.year===istParts(now).year?'':` ${p.year}`;
+  return `${p.day} ${p.month}${year}, ${p.hour}:${p.minute} ${p.dayPeriod.toLowerCase()}`;
+}
+function orderTimelineMarkup(order,now=new Date()){
+  const steps=orderTimeline(order).map(step=>`<li class="step-${step.state}"${step.state==='current'?' aria-current="step"':''}><strong>${escapeText(step.label)}</strong><span${step.time?` title="${escapeText(step.time)}"`:''}>${step.time?escapeText(shortIstTime(step.time,now)):'—'}</span></li>`);
+  return `<ol class="order-timeline" aria-label="Order progress">${steps.join('')}</ol>`;
+}
 // What a destructive action does with the money, repeated in its confirmation. Display only.
 function rupeesText(value){
   const amount=Number(value||0);
@@ -1899,7 +1925,7 @@ function renderOrdersView(){
     const accountButton=order.orderSource==='manual'?`<button class="secondary" data-action="${String(order.userId||'').startsWith('manual_')?'link-manual-order':'unlink-manual-order'}" data-id="${escapeText(order.id)}">${String(order.userId||'').startsWith('manual_')?'Link to customer account':'Unlink'}</button>`:'';
     const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${accountButton}${receiptButton}${taxButtons}${trackingButton}${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
     const codAdvance=order.paymentMethod==='cod'&&Number(order.codAdvanceAmount||0)>0?`<div class="order-cancellation"><strong>COD advance</strong><span>Rs ${escapeText(order.codAdvanceAmount)} online ${order.codAdvancePaid===true?'paid':'pending'} | Rs ${escapeText(codDue)} due at delivery</span></div>`:'';
-    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong></div></div><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
+    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong></div></div>${paymentTest?'':orderTimelineMarkup(order)}<div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
   }).join('');
   byId('content').innerHTML=`<h2>Recent orders</h2>${filters}<div class="grid">${cards||'<p>No orders match the selected filters.</p>'}</div>${orderPagerMarkup()}`;
   const createButton=document.createElement('button');createButton.className='success';createButton.dataset.action='create-manual-order';createButton.textContent='Create Manual Order';

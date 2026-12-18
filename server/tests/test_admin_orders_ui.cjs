@@ -165,3 +165,17 @@ test('order dates keep the full stored value on hover and on tap', () => {
   assert.match(html, /<code>2026-12-18T08:32:00\.927534\+00:00<\/code>/);
   assert.match(html, />18 Dec 2026, 2:02 pm</);
 });
+
+test('timeline uses only recorded times and marks the current step', () => {
+  const at = day => `2026-12-${day}T04:00:00+00:00`;
+  const history = [{ status: 'placed', timestamp: at(10) }, { status: 'confirmed', timestamp: at(11) },
+    { status: 'confirmed', timestamp: at(12), note: 'Admin note' }, { status: 'packed', timestamp: at(13) }];
+  const steps = structuredClone(context.orderTimeline({ status: 'packed', statusHistory: history }));
+  assert.deepEqual(steps.map(s => [s.key, s.state, s.time]), [
+    ['placed', 'done', at(10)], ['confirmed', 'done', at(11)], ['preparing', 'skipped', ''],
+    ['packed', 'current', at(13)], ['out_for_delivery', 'upcoming', ''], ['delivered', 'upcoming', '']]);
+  const none = structuredClone(context.orderTimeline({ status: 'delivered', statusHistory: [] }));
+  assert.deepEqual(none.map(s => s.time), ['', '', '', '', '', '']);
+  const cancelled = structuredClone(context.orderTimeline({ status: 'cancelled', cancelledAt: at(14), statusHistory: history.slice(0, 2) }));
+  assert.deepEqual(cancelled.map(s => [s.key, s.time]), [['placed', at(10)], ['confirmed', at(11)], ['cancelled', at(14)]]);
+});
