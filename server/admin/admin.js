@@ -1973,7 +1973,10 @@ async function ordersForLabels(ids){
   return found;
 }
 async function selectAllMatchingOrders(){
-  const data=await api(`/api/admin/orders?${orderQuery()}&idsOnly=1`);
+  const asked=orderRequest,query=orderQuery();
+  const data=await api(`/api/admin/orders?${query}&idsOnly=1`);
+  // A filter, search, page or section change while this was loading: these are not the orders on screen.
+  if(asked!==orderRequest||query!==orderQuery()||activeTab!=='orders')return;
   orderAllMatching=data.records;
   for(const record of orderAllMatching)bulkSelection.add(`orders:${record.id}`);
   byId('content').querySelectorAll('[data-bulk-select="orders"]').forEach(box=>{box.checked=true;});
