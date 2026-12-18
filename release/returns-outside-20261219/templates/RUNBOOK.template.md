@@ -13,7 +13,8 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 ## What changes
 | Where | Change |
 |---|---|
-| Returns page (`/returns`) | New "Outside Neemuch" box; the first paragraph now says which rules are for Neemuch |
+| Returns page (`/returns`) | New "Outside Neemuch" box; the old sections are grouped under "Neemuch orders" and "All orders" (their text is unchanged) |
+| Footer and product pages | The size exchange is now marked "in Neemuch" |
 | Delivery Requests page | One line under the pay button: damaged, fake or wrong only, unboxing video, within 2 days |
 | Server files | `server/index.html` replaced, 56 renamed page files added (old ones stay), manifest rows updated |
 | Admin, server programs, database, payments, prices | No change. The admin service restarts once, to prove it starts on the new file list |
@@ -58,8 +59,9 @@ A couple of `curl: (7)` lines during the restart are normal. `OUTPOL_DEPLOYMENT=
 
 **5. Browser check**
 1. Home page, a product and the cart work.
-2. `/returns` shows the "Outside Neemuch" box with a numbered list, on your phone too.
-3. Signed in as a test customer with a quoted request, Delivery Requests opens and shows the new line.
+2. `/returns` shows the "Outside Neemuch" box with a numbered list, then "Neemuch orders" and "All orders", on your phone too.
+3. The footer and a product page say the size exchange is in Neemuch.
+4. Signed in as a test customer with a quoted request, Delivery Requests opens and shows the new line.
 
 ## If something is wrong
 ```

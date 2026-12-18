@@ -32,6 +32,7 @@ ADMIN_COMMIT = "840eb20"  # the admin files that are live since 18 December (use
 
 OLD_TAG, NEW_TAG = "-v4y-drview-r1", "-v4y-outpol-r1"
 MAIN, DELIVERY, RETURNS = "index-MMTPd8z_", "OutsideDeliveryRequests-ClStqVLS", "Returns-B0TWXGCR"
+PRODUCT = "ProductDetail-CvQ_LhJ-"
 VIEW = "delivery-request-view"
 SHOP_INDEX = "server/index.html"
 
@@ -39,9 +40,8 @@ SHOP_INDEX = "server/index.html"
 # The owner approved this text on 19 December 2026.
 INTRO_OLD = (b'"This policy applies to orders placed through Vibe4You in the current service area. Keep the item unused, '
              b'unwashed, unaltered, with original tags and packaging until your request is reviewed."})')
-INTRO_NEW = (b'"Orders delivered outside Neemuch (458441) follow the Outside Neemuch rules just below for returns and '
-             b'exchanges. The exchange, charge and Try at Home terms further down are for Neemuch orders. Keep the item '
-             b'unused, unwashed, unaltered, with original tags and packaging until your request is reviewed."})')
+INTRO_NEW = (b'"The return rules depend on your delivery address: see Outside Neemuch or Neemuch orders below. Keep the '
+             b'item unused, unwashed, unaltered, with original tags and packaging until your request is reviewed."})')
 SECTION = (
     b'e.jsxs("section",{className:"space-y-2 rounded-xl border border-neutral-300 p-4",children:['
     b'e.jsx("h2",{className:"font-black",children:"Outside Neemuch"}),'
@@ -58,6 +58,53 @@ SECTION = (
     b'approving it."]})]}),'
     b'e.jsx("p",{className:"text-sm font-bold text-neutral-700",children:"Without an unboxing video, we cannot accept '
     b'a claim. We do not offer returns or size exchanges for a change of mind, size or colour."})]}),')
+# The rest of the Returns page is grouped under two headings, so each rule says who it is for.  The sections themselves
+# are not changed, only their order: (start of the section, group).
+def heading(text: bytes) -> bytes:
+    return b'e.jsx("h2",{className:"text-xl font-black pt-2",children:"' + text + b'"}),'
+
+
+def section_start(title: bytes) -> bytes:
+    return b'e.jsxs("section",{className:"space-y-2",children:[e.jsx("h2",{className:"font-black",children:"' + title + b'"})'
+
+
+SECTIONS = (
+    (b'e.jsxs("section",{className:"space-y-2",children:[e.jsxs("h2",{className:"font-black",children:[a.LEGAL.EXCHANGE_WINDOW_DAYS',
+     "neemuch"),
+    (section_start(b"Wrong, damaged, defective, or missing item"), "neemuch"),
+    (section_start(b"Eligibility"), "all"),
+    (b'e.jsxs("section",{className:"space-y-2",children:[e.jsx("h2",{className:"font-black",children:"Pickup and exchange charges"})',
+     "neemuch"),
+    (section_start(b"Refund timing"), "all"),
+    (section_start(b"Cancellation"), "all"),
+    (section_start(b"Try at Home"), "neemuch"),
+    (b'e.jsxs("section",{className:"rounded-xl bg-neutral-100 p-4 text-sm text-neutral-700"', "all"),
+)
+PAGE_END = b'e.jsxs("p",{className:"text-xs text-neutral-500"'
+
+
+def regroup(data: bytes) -> bytes:
+    marks = [start for start, _ in SECTIONS] + [PAGE_END]
+    if any(data.count(mark) != 1 for mark in marks):
+        fail("a section of the Returns page was not found exactly once")
+    at = [data.index(mark) for mark in marks]
+    if at != sorted(at):
+        fail("the sections of the Returns page are not in the expected order")
+    parts = [(data[at[i]:at[i + 1]], group) for i, (_, group) in enumerate(SECTIONS)]
+    if not all(part.endswith(b",") for part, _ in parts):
+        fail("a section of the Returns page does not end where expected")
+    of = lambda wanted: b"".join(part for part, group in parts if group == wanted)
+    return (data[:at[0]] + heading(b"Neemuch orders (458441)") + of("neemuch")
+            + heading(b"All orders") + of("all") + data[at[-1]:])
+
+
+# the two other places on the site that offered a size exchange without saying where
+FOOTER_OLD, FOOTER_NEW = b'"-Day Size Exchange"', b'"-Day Size Exchange in Neemuch"'
+PRODUCT_EDITS = ((b'"Eligible items may be requested for a size exchange within 2 days.',
+                  b'"In Neemuch, eligible items may be requested for a size exchange within 2 days.'),
+                 (b'`Eligible for size exchange within ${t.returnWindowDays}',
+                  b'`In Neemuch: eligible for size exchange within ${t.returnWindowDays}'))
+
 # on the Delivery Requests page, above the pay buttons' refund line
 VIEW_BEFORE = (b'/* @__PURE__ */ react_default.createElement("p", null, "For approved returns and cancellations, '
                b'we start refunds within ')
@@ -113,7 +160,12 @@ def release_files() -> dict[str, bytes]:
             fail(f"storefront/live/{chunk.name} is not the live file")
         if chunk.name == f"{RETURNS}{OLD_TAG}.js":
             data = once(data, INTRO_OLD, INTRO_NEW)
-            data = once(data, INTRO_NEW + b",", INTRO_NEW + b"," + SECTION)
+            data = once(regroup(data), INTRO_NEW + b",", INTRO_NEW + b"," + SECTION)
+        if chunk.name == f"{MAIN}{OLD_TAG}.js":
+            data = once(data, FOOTER_OLD, FOOTER_NEW)
+        if chunk.name == f"{PRODUCT}{OLD_TAG}.js":
+            for before, after in PRODUCT_EDITS:
+                data = once(data, before, after)
         if chunk.name == f"{VIEW}{OLD_TAG}.js":
             data = once(data, VIEW_BEFORE, VIEW_LINE + VIEW_BEFORE)
         files["server/assets/" + chunk.name.replace(OLD_TAG, NEW_TAG)] = data.replace(old, new)

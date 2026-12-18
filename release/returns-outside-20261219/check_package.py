@@ -239,8 +239,9 @@ def check_files() -> None:
           "package: 56 shop files with new names, none pointing back, and the page loads the new main file")
     changed = sorted(p for p, d in pages.items() if d.replace(BUILD.NEW_TAG.encode(), BUILD.OLD_TAG.encode())
                      != (HERE / "storefront/live" / p.rsplit("/", 1)[1].replace(BUILD.NEW_TAG, BUILD.OLD_TAG)).read_bytes())
-    check(changed == [f"server/assets/{BUILD.RETURNS}{BUILD.NEW_TAG}.js", f"server/assets/{BUILD.VIEW}{BUILD.NEW_TAG}.js"],
-          "package: apart from the names only the Returns page and the Delivery Requests page differ", str(changed))
+    wanted = sorted(f"server/assets/{name}{BUILD.NEW_TAG}.js" for name in (BUILD.RETURNS, BUILD.VIEW, BUILD.MAIN, BUILD.PRODUCT))
+    check(changed == wanted, "package: apart from the names only the Returns, delivery, product and main (footer) files differ",
+          str(changed))
 
 
 # -------------------------------------------------------------------------------------------------------- flow
