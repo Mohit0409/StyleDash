@@ -89,6 +89,14 @@ function orderTimeMarkup(value,now=new Date()){
   const ago=relativeToday(value,now);
   return `<details class="when"><summary title="${escapeText(value)}">${escapeText(istDateTime(value))}${ago?` · ${escapeText(ago)}`:''}</summary><code>${escapeText(value)}</code></details>`;
 }
+// The statuses an order can be moved to in bulk, and every status the filter offers. One list, so they cannot drift.
+const ORDER_BULK_STATUSES=['confirmed','preparing','packed','out_for_delivery','delivered','cancelled'];
+const ORDER_STATUSES=['payment_pending','payment_review_required','placed',...ORDER_BULK_STATUSES];
+// All statuses in workflow order, followed by any other status the loaded orders carry.
+function orderStatusOptions(found,selected){
+  const values=['all',...ORDER_STATUSES,...Array.from(new Set(found.filter(status=>status&&!ORDER_STATUSES.includes(status)))).sort()];
+  return values.map(value=>`<option value="${escapeText(value)}"${value===selected?' selected':''}>${value==='all'?'All':escapeText(value.replaceAll('_',' '))}</option>`).join('');
+}
 // ADMIN-DISPLAY-HELPERS-END
 
 // Private-admin click-to-chat only. No automatic messaging or third-party SDK.
@@ -1564,7 +1572,7 @@ function renderOrdersView(){
   });
   const orderStatuses=currentOrders.map(order=>order.status);
   const paymentStatuses=currentOrders.map(order=>order.paymentStatus);
-  const filters=`<section class="order-filters" aria-label="Order filters"><label>Order status<select data-order-filter="status">${filterOptions(orderStatuses,orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(paymentStatuses,orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label><div class="order-filter-summary"><span><strong>${filtered.length}</strong> of ${currentOrders.length} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
+  const filters=`<section class="order-filters" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderStatuses,orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(paymentStatuses,orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label><div class="order-filter-summary"><span><strong>${filtered.length}</strong> of ${currentOrders.length} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
   const cards=filtered.map(order=>{
     const paymentTest=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
     const tone=statusTone(order.status);
@@ -1638,7 +1646,7 @@ function renderOrdersView(){
     }
   });
   byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(!order)return;const marker=card.querySelector('.actions')||card.lastElementChild;marker?.insertAdjacentHTML('beforebegin',cancellationRequestMarkup(order)+refundRequestMarkup(order)+exchangeRequestsMarkup(order));});
-  addBulkControls('orders',['confirmed','preparing','packed','out_for_delivery','delivered','cancelled'],'.order-card');
+  addBulkControls('orders',ORDER_BULK_STATUSES,'.order-card');
   if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
 }
 function renderExternalPaymentReport(report){

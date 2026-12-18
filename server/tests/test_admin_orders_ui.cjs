@@ -39,6 +39,19 @@ test('relative time appears only for today in India', () => {
   assert.equal(context.relativeToday('2026-12-17T19:00:00+00:00', now), '14 hr ago', '12:30 am today in India');
 });
 
+test('the status filter offers every status the server can set, bulk statuses included', () => {
+  const server = fs.readFileSync(path.join(__dirname, '../../scripts/termux-admin-server.py'), 'utf8');
+  const block = server.slice(server.indexOf('def update_order_status('));
+  const transitions = block.slice(block.indexOf('transitions = {'), block.indexOf('if not isinstance(requested, str)'));
+  const fromServer = [...new Set([...transitions.matchAll(/"([a-z_]+)"/g)].map(match => match[1]))].sort();
+  assert.deepEqual([...value('ORDER_STATUSES')].sort(), fromServer);
+  const html = context.orderStatusOptions(['placed', 'payment_test_completed'], 'out_for_delivery');
+  for (const status of value('ORDER_BULK_STATUSES')) assert.ok(html.includes('value="' + status + '"'), status);
+  assert.ok(html.includes('value="payment_test_completed"'), 'a status only found in the data is still offered');
+  assert.match(html, /value="out_for_delivery" selected>out for delivery</);
+  assert.equal(html.match(/value="placed"/g).length, 1);
+});
+
 test('order dates keep the full stored value on hover and on tap', () => {
   const stored = '2026-12-18T08:32:00.927534+00:00';
   const html = context.orderTimeMarkup(stored, new Date('2027-01-01T00:00:00Z'));
