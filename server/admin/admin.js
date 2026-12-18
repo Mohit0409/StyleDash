@@ -1631,9 +1631,8 @@ byId('content').addEventListener('click', async event => {
     }
     if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
     if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};orderPage=1;byId('search').value='';await reloadOrders();return;}
-    if(action==='order-quick'){await openOrderShortcut({quick:orderFilters.quick===button.dataset.quick?'':button.dataset.quick});return;}
+    if(action==='order-quick'){await orderBarAction(button);return;}
     if(action==='order-today'){await openOrderShortcut({range:orderFilters.range==='today'?'all':'today'});return;}
-    if(action==='order-view'){orderView=button.dataset.view==='list'?'list':'cards';try{localStorage.setItem(ORDER_VIEW_KEY,orderView);}catch{}renderOrdersView();return;}
     if(action==='order-row'){setOrderExpanded(button.closest('.order-entry'),button.dataset.id,button.getAttribute('aria-expanded')!=='true');return;}
     if(action==='order-filters-toggle'||action==='external-report-toggle'){
       const panel=button.closest('.order-filters');
@@ -1780,6 +1779,7 @@ async function loadTab(tab) {
   try {
     const query=encodeURIComponent(byId('search').value.trim());
     const orderTicket=tab==='orders'?++orderRequest:0;
+    if(tab!=='orders')hideOrderPins();
     const searchLabels={orders:'orders, customers or products','outside-delivery':'requests, products, stores or destinations',vendors:'shops, owners or contact details','shop-products':'products, brands or shops','shop-product-requests':'products, shops or requests',inventory:'products, variants or sizes','product-reviews':'products, customers or review text','store-reviews':'stores, customers or review text',customers:'customers, email or mobile','customer-requests':'products, customers or mobile','payment-alerts':'alerts, orders or payment references',audit:'audit actions, targets or results'};
     if(searchLabels[tab])byId('search').placeholder=`Search ${searchLabels[tab]}`;
     byId('search-form').hidden=!['orders','outside-delivery','vendors','shop-products','shop-product-requests','inventory','product-reviews','store-reviews','customers','customer-requests','payment-alerts','audit'].includes(tab);
@@ -2088,7 +2088,7 @@ function renderOrdersView(){
   const filtered=currentOrders;
   const {page,pageSize,total}=orderMeta.pagination;
   const first=total?(page-1)*pageSize+1:0,last=total?first+filtered.length-1:0;
-  const filters=`${orderChipsMarkup(orderMeta.counts,orderFilters.quick)}<section class="order-filters${orderFiltersOpen?'':' folded'}" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderMeta.facets.statuses||[],orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(orderMeta.facets.paymentStatuses||[],orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label>${orderDateMarkup(orderFilters)}<label>Per page<select data-order-page-size>${ORDER_PAGE_SIZES.map(size=>`<option value="${size}"${size===orderPageSize?' selected':''}>${size}</option>`).join('')}</select></label>${orderViewMarkup(orderView)}<div class="order-filter-summary"><button type="button" class="secondary phone-toggle" data-action="order-filters-toggle" aria-expanded="${orderFiltersOpen}">Filters${activeFilterCount(orderFilters)?` (${activeFilterCount(orderFilters)})`:''}</button><span>Showing <strong>${first}–${last}</strong> of ${total} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
+  const filters=`<section class="order-filters${orderFiltersOpen?'':' folded'}" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderMeta.facets.statuses||[],orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(orderMeta.facets.paymentStatuses||[],orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label>${orderDateMarkup(orderFilters)}<label>Per page<select data-order-page-size>${ORDER_PAGE_SIZES.map(size=>`<option value="${size}"${size===orderPageSize?' selected':''}>${size}</option>`).join('')}</select></label><div class="order-filter-summary"><button type="button" class="secondary phone-toggle" data-action="order-filters-toggle" aria-expanded="${orderFiltersOpen}">Filters${activeFilterCount(orderFilters)?` (${activeFilterCount(orderFilters)})`:''}</button><span>Showing <strong>${first}–${last}</strong> of ${total} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
   const cards=filtered.map(order=>{
     const paymentTest=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
     const tone=statusTone(order.status);
@@ -2162,7 +2162,33 @@ function renderOrdersView(){
   if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
   byId('content').querySelectorAll('.order-card').forEach(groupDestructiveActions);
   if(orderView==='list')byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(order)addOrderRow(card,order);});
+  drawOrderPins();
 }
+// Quick filters and the view switch sit in the pinned bar with the search, so they stay in reach while scrolling.
+function drawOrderPins(){
+  const pins=byId('order-pins');
+  const swiped=pins.querySelector('.order-chips')?.scrollLeft||0; // a swiped row stays where it was
+  pins.innerHTML=orderChipsMarkup(orderMeta.counts,orderFilters.quick)+orderViewMarkup(orderView);
+  pins.hidden=false;
+  pins.querySelector('.order-chips').scrollLeft=swiped;
+}
+function hideOrderPins(){const pins=byId('order-pins');pins.hidden=true;pins.innerHTML='';}
+async function orderBarAction(button){
+  const {action,quick,view}=button.dataset;
+  if(action==='order-quick')await openOrderShortcut({quick:orderFilters.quick===quick?'':quick});
+  if(action==='order-view'){orderView=view==='list'?'list':'cards';try{localStorage.setItem(ORDER_VIEW_KEY,orderView);}catch{}renderOrdersView();}
+}
+byId('order-pins').addEventListener('click',async event=>{
+  const button=event.target.closest('[data-action]'); if(!button)return;
+  button.disabled=true; error(''); status('');
+  try{
+    await orderBarAction(button);
+    if(byId('content').getBoundingClientRect().top<0)byId('content').scrollIntoView(); // start of the new list
+  }catch(cause){error(cause.message);byId('app-error').scrollIntoView({block:'center'});}
+  finally{button.disabled=false;}
+});
+// Lists scroll to just below the pinned bar, whatever its height is.
+if(window.ResizeObserver)new ResizeObserver(([entry])=>document.documentElement.style.setProperty('--admin-bar-h',`${Math.ceil(entry.target.offsetHeight)}px`)).observe(document.querySelector('.admin-bar'));
 // Cancel and refund buttons sit behind "More", away from the everyday steps.
 const DESTRUCTIVE_ACTIONS='[data-action="refund-cancel"],[data-action="external-refund-cancel"],[data-action="cashfree-refund"],[data-action="cancel-replace-order"],[data-action="order-status"][data-value="cancelled"]';
 function groupDestructiveActions(card){

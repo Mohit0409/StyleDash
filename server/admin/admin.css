@@ -140,11 +140,17 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 #app-view:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "main";column-gap:18px}
 #app-view>header{grid-area:head}
 .admin-main{grid-area:main;min-width:0}
-.admin-bar{position:sticky;top:0;z-index:1050;display:flex;align-items:center;gap:8px;padding:8px 0;background:#f4f5f1}
+.admin-bar{position:sticky;top:0;z-index:1050;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;background:#f4f5f1}
+.order-pins{flex:1 1 100%;min-width:0;display:flex;align-items:center;gap:8px}
+.order-pins[hidden]{display:none}
+.order-pins .order-chips{flex:1;min-width:0;margin:0;gap:6px}
+.order-pins .order-chip{padding:6px 9px;font-size:11px}
+.order-pins .order-view{align-self:center;flex:none}
+@media(max-width:999px){.order-pins .order-chips{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;padding:2px 0 4px}.order-pins .order-chip{flex:none}.order-pins .order-view button{padding:8px 10px}}
 .admin-bar .toolbar{flex:1;margin:0;min-width:0}
 .admin-bar .toolbar[hidden]{display:none}
 .admin-main>.error,.admin-main>.status{min-height:0;margin:4px 0}
-#content,.order-card,.order-entry{scroll-margin-top:72px}
+#content,.order-card,.order-entry{scroll-margin-top:calc(var(--admin-bar-h,64px) + 8px)}
 #tabs{position:fixed;top:0;bottom:0;left:0;z-index:1101;display:block;width:min(280px,85vw);padding:14px;overflow-y:auto;background:#fff;box-shadow:0 0 40px #0004;transform:translateX(-105%);visibility:hidden;transition:transform .18s ease,visibility .18s}
 .nav-open #tabs{transform:none;visibility:visible}
 #nav-backdrop{position:fixed;inset:0;z-index:1100;background:#0007}
