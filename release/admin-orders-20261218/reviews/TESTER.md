@@ -161,3 +161,29 @@ Manager (release decision, together with `reviews/SECURITY.md`).
 **MANUAL ACTION REQUIRED:** Manager/owner to decide on defect 6 before release; after deploy, the runbook's two browser checks.
 
 **NEXT ROLE:** Manager, together with the Security result for these hashes.
+
+### Round 3 addendum: re-check of the two fixes (2026-12-18)
+
+- **BASE COMMIT:** `18d84cb` · **TESTED COMMIT:** `29bea94` · **FILES CHANGED by me:** this file only
+
+**Hashes tested**
+| File | SHA-256 |
+|---|---|
+| ADMORD_PAYLOAD_20261218.zip | `f673a044f71d3351a37546e17241a60a8e5da55322e9fea9221504aff2a77bac` |
+| ADMORD_DEPLOY.sh | `ce211f3e768a70fdb8485b1fd99f5a4717155eba514106702b53ee28a2658e6c` |
+| ADMORD_PREFLIGHT_READONLY.sh | `5a0e5077da312123986d42080f7fed02246282a0d417dc267e4a3ffd8cdbf15a` |
+| RUNBOOK.md | `8fbc8d19fd8fc5b836d73dcb28936e74f3ca377ea55248768103f3e839f0bb71` |
+
+### RESULT: PASS
+
+- A rebuild is byte-identical to `dist/`.
+- Against the previous payload (`d438b1cf`), only `delivery-request-view-v4y-drview-r1.js` changed, plus `RELEASE_MANIFEST.json` and `candidate.sha256`. In the view script, exactly two lines: the status rule and the refund sentence. Deploy and preflight scripts differ only in pinned hashes.
+- **Defect 6 is fixed:** both cancelled-order cases stay active with Pay (Cashfree and Razorpay), and Pay sends `create-order` for that request.
+- Status rule, previous against new, 154 combinations of request and order status: only `quoted` or `payment_pending` with a `cancelled` order differ.
+- 15 states in the browser: only those two cards changed, and the set of Pay, Card, COD and Cancel buttons now matches the old page in every state.
+- The new refund sentence shows; "refunded automatically" is no longer in the payload.
+- **Defect 7:** the runbook now says to rebuild with new names after any rollback.
+- **Not run:** `check_package.py` (the developer is running it), the Python and node suites, and the runbook's new statement that the shop checks the file list at each start.
+
+**MANUAL ACTION REQUIRED:** after deploy, the runbook's two browser checks.
+**NEXT ROLE:** Manager, together with the Security result for these hashes and the `check_package.py` result.

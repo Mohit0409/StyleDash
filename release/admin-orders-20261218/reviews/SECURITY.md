@@ -167,3 +167,24 @@ LOW / NOT VERIFIED
 - The page was not exercised in a browser by this role. The live v4y-offers-20261214.js was not found locally.
 
 NEXT ROLE: Release owner, who decides M1, once reviews/TESTER.md says PASS for the same hashes.
+
+### Round 3 addendum: two owner-approved fixes (commit 29bea94)
+
+RESULT: PASS. This replaces the Round 3 hashes; the earlier package is superseded.
+
+HASHES (recomputed, match the files and SHA256SUMS)
+- ADMORD_PAYLOAD_20261218.zip        f673a044f71d3351a37546e17241a60a8e5da55322e9fea9221504aff2a77bac
+- ADMORD_DEPLOY.sh                   ce211f3e768a70fdb8485b1fd99f5a4717155eba514106702b53ee28a2658e6c
+- ADMORD_PREFLIGHT_READONLY.sh       5a0e5077da312123986d42080f7fed02246282a0d417dc267e4a3ffd8cdbf15a
+
+CHECKED
+- The view script equals its source with the three stated edits (sentence, requestStatus, footer) and the tag. The other
+  61 payload files are as reviewed. Deploy and preflight differ from the passed ones only in pinned hashes; the new
+  manifest pin d7121076... matches a recomputation.
+- M1 RESOLVED: the automatic-refund promise is gone ("contact us and we'll check it and refund you").
+- Payability: requestStatus run over every request/order status pair. There is no pair where the new page offers Pay or
+  Cancel and the live page would not. A quoted or payment-pending request with a cancelled order now offers Pay, as the
+  live page does, through the same call; the server still decides (already paid, held for refund, needs review).
+  No new path to double payment or to paying a closed request.
+- The runbook now says the shop also checks the file list at start, which covers the unchecked point above.
+- check_package.py not run; no browser run by this role.
