@@ -108,3 +108,56 @@ Manager (release decision, together with `reviews/SECURITY.md`).
 
 **MANUAL ACTION REQUIRED:** after deploy, the runbook browser check. Use the hashes in this addendum, not the ones at the top.
 **NEXT ROLE:** Manager, together with the Security result for these hashes.
+
+---
+
+## Round 3: Delivery Requests page added to the release (2026-12-18)
+
+- **TASK:** test the added customer-facing scope only (redesigned `/delivery-requests`, shipped with the admin release)
+- **ROLE:** Tester
+- **BASE COMMIT:** `5544360`
+- **TESTED COMMIT:** `18d84cb`. HEAD is now `a465617`, which changes only `check_package.py` timeouts and `SECURITY.md`; the package files and hashes are the same.
+- **FILES CHANGED by me:** this file only
+
+**Hashes tested**
+| File | SHA-256 |
+|---|---|
+| ADMORD_PAYLOAD_20261218.zip | `d438b1cf67b2deb0497cd2c15721bd1f15c092a52dc41dae006e0a1c87a12920` |
+| ADMORD_DEPLOY.sh | `4fba53dc4028706bbcadbdeb8588e24322d92a540f49906c02366c2d66a46c23` |
+| ADMORD_PREFLIGHT_READONLY.sh | `66c759ec4ba993b7811b6eec8c164f666255ca4a9c8d209a854a7dad9bef8390` |
+| RUNBOOK.md | `bc3d704065425f2856cf1dadd6c926a71197b68a8ed6a5d0c97310deddd3571a` |
+
+### RESULT: PASS, with one behaviour change to decide on (defect 6)
+
+**TESTS** (sandbox on 127.0.0.1, made-up data, no server connection)
+- Rebuild into a scratch folder gives byte-identical payload, scripts, runbook and SHA256SUMS.
+- The 54 copied live files equal their live-manifest rows. 53 differ from live only by the tag; the 54th is the new page. `server/index.html` differs by one line. No new name already exists in the manifest.
+- Page code: payment, COD, cancel, loading of the list and gateway choice are unchanged; only the drawing part was replaced.
+- Old against new page, 15 request states, with Cashfree, Razorpay, "payment options loading" and "orders fail to load": quote amounts equal. Pay, COD and Cancel buttons equal except defect 6. COD orders now show COD amounts (the old page showed prepaid ones).
+- Pay sends `create-order` / `cashfree` for the right request; COD asks to confirm and dismissing sends nothing; Cancel calls the same address. Track order opens.
+- 16 other shop routes show the same content old and new; all 55 new `.js` files import; no old-tag file is loaded; no page overflow at 360, 768, 1440 px; the product-request button stays in the site footer; the new stylesheet is scoped to the page.
+- **Real public server** (`termux-spa-server.py`, which equals the live `serve.py`), since the rehearsal uses a stand-in: `/delivery-requests` is the new `index.html` byte for byte, `/` loads the new main file, all 56 added files are served byte for byte. The deploy's shop checks would pass.
+- Deploy and rollback order (read, not run): new files go in before `index.html`; rollback restores `index.html` before removing them.
+- Not run by me in this round: `check_package.py` (the developer ran it), the Python and node suites (no server or script file changed since `840eb20`).
+
+**DEFECTS**
+
+6. **Medium (narrow case): an unpaid quote whose order was cancelled can no longer be paid from the page.**
+   - Scenario: request is `payment_pending`; the linked order is `cancelled` (the admin cancels the unpaid order; the request is not updated), or cancelled and refunded.
+   - Old page: Pay button. New page: the card moves to "Past requests" as "Cancelled", with no Pay and no Cancel.
+   - The server still accepts paying again with Cashfree (`cashfree_payments.py`, `_quote_local_order`; for an unpaid attempt once Cashfree no longer has it open). Asking again for the same item, quantity and address returns the same stuck request (`termux-spa-server.py`, `active_statuses`), and the admin cannot re-quote a `payment_pending` request.
+   - Cause: `requestStatus()` takes the order's `cancelled` over the request's status. Reproduced in the browser; the server side was read, not run.
+   - Fix (developer): keep `payment_pending` requests payable, or decide this is intended and say so in the runbook.
+7. **Low: redeploying the same package after a rollback can leave some browsers with a broken page.**
+   - The public server answers a missing `/assets/` file with 404 and `Cache-Control: public, max-age=31536000, immutable` (seen; server behaviour that exists today).
+   - Someone who loaded the new page just before a rollback and then asks for one of the removed files may keep that 404 under the same name (a CDN may too; not checked).
+   - Fix: after any rollback, automatic or manual, rebuild with a new tag before deploying again. The runbook asks for new names only when the page changes.
+8. **Note, no action needed:** if `/api/orders` fails, a cancelled COD request shows prepaid amounts and finished paid requests stay under active. No payment button appears because of this except as on the old page.
+
+**Unchanged from the old page:** a request whose order is `payment_review_required` still shows Pay (the server refuses a second payment).
+
+**KNOWN RISKS:** the "refunded automatically" sentence (stated in the runbook); real payment windows, real phones, Safari and real data were not tested.
+
+**MANUAL ACTION REQUIRED:** Manager/owner to decide on defect 6 before release; after deploy, the runbook's two browser checks.
+
+**NEXT ROLE:** Manager, together with the Security result for these hashes.

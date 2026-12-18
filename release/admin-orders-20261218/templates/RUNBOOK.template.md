@@ -9,6 +9,7 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 - **Built on the live files of 18 December 2026** (integrity manifest `42e0f2cf…`). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
 - **This package also carries the Delivery Requests redesign** (commit `3d8d5ce`, branch `dev/delivery-requests-ux-20261218`). Do not release that separately.
 - **One sentence on the new page is not always true:** "If money is deducted but the order doesn't confirm, it's refunded automatically." When a payment succeeds but stock cannot be confirmed, the order waits for your review and you refund it yourself. Change the sentence first if you do not want to promise this.
+- **If you cancel an unpaid order made from a delivery request, the customer can no longer pay it from the new page.** It moves to "Past requests" as cancelled. The old page still showed the Pay button.
 
 ## What changes in the admin
 - Orders: 25 per page (50 or 100 if you choose), search as you type over all orders, quick filters with counts (pinned with the search while you scroll), date ranges, a strip with today's orders and COD to collect.
@@ -102,7 +103,9 @@ cd /root/admord && ./ADMORD_DEPLOY.sh --rollback <rollback_snapshot path from st
 ```
 Run nothing else on the server while a rollback is in progress. It refuses, changing nothing, if a later release has been deployed. Success line: `ADMORD_ROLLBACK=PASS ...`. Reload the admin page afterwards. A rollback also removes the new shop page files: a customer who already has the new page open may need to reload it. If the shop page is changed and released again later, it needs new file names.
 
-**If the connection or power drops in the middle of a deploy** and the admin page does not start, run nothing else: `--rollback` refuses a half-finished install. Keep the output and the folder `/var/backups/vibe4you-production/release-snapshots/v4y-admord-*` and get the old files restored by hand from it. Running step C inside `tmux` protects against a dropped connection.
+**If a deploy was rolled back** (`ADMORD_AUTO_ROLLBACK=PASS`, or by hand), do not run this package again: have it rebuilt with new shop file names. Some browsers may remember a removed file as missing for a year.
+
+**If the connection or power drops in the middle of a deploy** and the admin page or the shop does not start (the shop checks the whole file list each time it starts), run nothing else: `--rollback` refuses a half-finished install. Keep the output and the folder `/var/backups/vibe4you-production/release-snapshots/v4y-admord-*` and get the old files restored by hand from it. Running step C inside `tmux` protects against a dropped connection.
 
 ## Files
 | File | SHA-256 |
