@@ -113,10 +113,18 @@ def storefront() -> tuple[bytes, dict[str, bytes]]:
                     fail(f"the built page does not name {VIEW}{extension} exactly once")
                 data = data.replace(reference, f"./{VIEW}{stem}{extension}".encode())
         added["server/assets/" + chunk.name.replace(OLD_TAG, NEW_TAG)] = data.replace(old, new)
+    # Two changes to what DELIVERY_COMMIT says, both asked for by the owner after review:
+    # - not every failed order is refunded by itself, so the page no longer promises that;
+    # - cancelling an unpaid order must not close its request: the live page still offers Pay, so this one does too.
+    view_js = once((view / f"{VIEW}.js").read_bytes(), b"it's refunded automatically.",
+                   b"contact us and we'll check it and refund you.")
+    view_js = once(view_js, b'["cancelled", "delivered", "completed"].includes(order.status)) return order.status;',
+                   b'["cancelled", "delivered", "completed"].includes(order.status) && !(order.status === "cancelled" && '
+                   b'["quoted", "payment_pending"].includes(status))) return order.status;')
     # A live script (v4y-product-request) puts "Can't find a product? Request it" into the first <footer> of the page,
     # which must stay the site footer.  The new cards used <footer> for their buttons, so the button landed in the first
     # card.  The card row becomes a <div> here; the source on DELIVERY_COMMIT still says <footer>.
-    script = once((view / f"{VIEW}.js").read_bytes(), b'createElement("footer", { className: "dr-actions" }',
+    script = once(view_js, b'createElement("footer", { className: "dr-actions" }',
                   b'createElement("div", { className: "dr-actions dr-foot" }')
     if b'"footer"' in script:
         fail("the built page still creates a footer element")

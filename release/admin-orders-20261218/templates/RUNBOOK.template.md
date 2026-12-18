@@ -8,8 +8,8 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 - Deploy only if both `reviews/TESTER.md` and `reviews/SECURITY.md` say PASS **for the hashes in the Files table below**.
 - **Built on the live files of 18 December 2026** (integrity manifest `42e0f2cf…`). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
 - **This package also carries the Delivery Requests redesign** (commit `3d8d5ce`, branch `dev/delivery-requests-ux-20261218`). Do not release that separately.
-- **One sentence on the new page is not always true:** "If money is deducted but the order doesn't confirm, it's refunded automatically." When a payment succeeds but stock cannot be confirmed, the order waits for your review and you refund it yourself. Change the sentence first if you do not want to promise this.
-- **If you cancel an unpaid order made from a delivery request, the customer can no longer pay it from the new page.** It moves to "Past requests" as cancelled. The old page still showed the Pay button.
+- The new page says: "If money is deducted but the order doesn't confirm, contact us and we'll check it and refund you." Some of these you refund by hand (an order held for stock review, or a payment that arrives after a cancellation).
+- As on the old page, cancelling an unpaid order made from a delivery request leaves the request open with its Pay button.
 
 ## What changes in the admin
 - Orders: 25 per page (50 or 100 if you choose), search as you type over all orders, quick filters with counts (pinned with the search while you scroll), date ranges, a strip with today's orders and COD to collect.
