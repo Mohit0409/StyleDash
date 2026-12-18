@@ -16,6 +16,8 @@ STORE_CATEGORIES = frozenset(
         "Beauty & Personal Care",
         "Electronics",
         "Gifts",
-        "Home & Living",
+
+        "Groceries",
+        "Home & Living", "Health & Nutrition",
     }
 )

@@ -316,10 +316,53 @@ class AdminStore:
             rows = db.execute(
                 "SELECT id,email,name,phone,is_active,created_at FROM users "
                 "WHERE lower(COALESCE(email,'')) LIKE ? OR lower(name) LIKE ? OR COALESCE(phone,'') LIKE ? "
-                "ORDER BY created_at DESC LIMIT 200",
+                "ORDER BY created_at DESC,id DESC",
                 (pattern, pattern, pattern),
             ).fetchall()
         return [{key: row[key] for key in row.keys()} for row in rows]
+
+    def customers_page(
+        self, query: str = "", page: int = 1, page_size: int = 50, status: str = "all"
+    ) -> dict[str, Any]:
+        """Page the entire customer directory; never silently truncate at 200."""
+        if (
+            isinstance(page, bool) or not isinstance(page, int) or page < 1
+            or isinstance(page_size, bool) or page_size not in (25, 50, 100)
+            or status not in ("all", "active", "disabled")
+        ):
+            raise SecurityError(
+                400, "Invalid customer page, page size or status.",
+                "invalid_customer_pagination",
+            )
+        search = query.strip().casefold()[:100]
+        pattern = f"%{search}%"
+        predicate = (
+            "(lower(COALESCE(email,'')) LIKE ? OR lower(name) LIKE ? "
+            "OR COALESCE(phone,'') LIKE ?)"
+        )
+        args: list[Any] = [pattern, pattern, pattern]
+        if status != "all":
+            predicate += " AND is_active=?"
+            args.append(1 if status == "active" else 0)
+        with self.connect() as db:
+            total = db.execute(
+                f"SELECT COUNT(*) FROM users WHERE {predicate}", args
+            ).fetchone()[0]
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            page = min(page, total_pages)
+            rows = db.execute(
+                "SELECT id,email,name,phone,is_active,created_at FROM users "
+                f"WHERE {predicate} ORDER BY created_at DESC,id DESC "
+                "LIMIT ? OFFSET ?",
+                (*args, page_size, (page - 1) * page_size),
+            ).fetchall()
+        return {
+            "customers": [{key: row[key] for key in row.keys()} for row in rows],
+            "pagination": {
+                "page": page, "pageSize": page_size, "total": total,
+                "totalPages": total_pages,
+            },
+        }
 
     def create_customer_account(self, admin_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict) or set(payload) - {"name", "email", "phone", "password"}:
@@ -458,7 +501,11 @@ class AdminStore:
                 "SELECT id,admin_user_id,action,target_type,target_id,result,metadata_json,created_at FROM local_admin_audit_log ORDER BY id DESC LIMIT ?",
                 (max(1, min(limit, 500)),),
             ).fetchall()
-        return [{key: row[key] for key in row.keys()} for row in rows]
+            try:
+                from manual_order_accounts import merge_link_audit
+            except ModuleNotFoundError:
+                from scripts.manual_order_accounts import merge_link_audit
+            return merge_link_audit(db, rows, limit)
 
     def record_action(
         self, admin_id: str, action: str, target_type: str, target_id: str, result: str,
@@ -466,6 +513,203 @@ class AdminStore:
     ) -> None:
         with self.connect() as db:
             self._audit(db, admin_id, action, target_type, target_id, result, metadata)
+
+
+    # Private expense ledger; bills and audit records share the expense transaction.
+    BUDGET_PARTNERS = {"mohit": "Mohit Jangde", "swapnil": "Swapnil Vyas"}
+    BUDGET_CATEGORIES = ("Inventory", "Packaging", "Courier & delivery", "Advertising", "Website & software", "Equipment", "Travel", "Office & operations", "Other")
+    BUDGET_BILL_MAX = 5 * 1024 * 1024
+
+    def _budget_schema(self, db):
+        db.execute("""CREATE TABLE IF NOT EXISTS admin_partner_expenses (
+            id TEXT PRIMARY KEY, partner TEXT NOT NULL CHECK(partner IN ('mohit','swapnil')),
+            expense_date TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK(amount_paise > 0),
+            bill BLOB, bill_type TEXT, request_digest TEXT NOT NULL,
+            recorded_by TEXT NOT NULL, created_at TEXT NOT NULL
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS admin_partner_expenses_date ON admin_partner_expenses(expense_date, id)")
+
+    def budget_list(self, month=""):
+        import re
+        from datetime import date
+        if month:
+            try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
+                    raise ValueError()
+                date.fromisoformat(month + "-01")
+            except (ValueError, TypeError):
+                raise SecurityError(400, "Choose a valid month.", "invalid_budget_month") from None
+        where, args = (" WHERE substr(expense_date,1,7)=?", (month,)) if month else ("", ())
+        with self.connect() as db:
+            self._budget_schema(db)
+            db.execute("BEGIN")
+            totals = {key: 0 for key in self.BUDGET_PARTNERS}
+            count = 0
+            for row in db.execute("SELECT partner, SUM(amount_paise) AS amount, COUNT(*) AS count FROM admin_partner_expenses" + where + " GROUP BY partner", args):
+                totals[row["partner"]] = row["amount"]
+                count += row["count"]
+            rows = db.execute("SELECT id, partner, expense_date, category, description, amount_paise, bill_type, recorded_by, created_at, request_digest AS revision FROM admin_partner_expenses" + where + " ORDER BY expense_date DESC, created_at DESC, id DESC LIMIT 500", args).fetchall()
+            db.commit()
+        return {"partners": self.BUDGET_PARTNERS, "categories": list(self.BUDGET_CATEGORIES),
+                "totalPaise": sum(totals.values()), "partnerTotals": totals, "count": count,
+                "expenses": [dict(row) for row in rows]}
+
+    def _budget_values(self, payload):
+        import base64
+        import binascii
+        import re
+        from datetime import date, datetime, timedelta, timezone
+        def invalid(message):
+            return SecurityError(400, message, "invalid_budget_expense")
+        partner, category = payload.get("partner"), payload.get("category")
+        if not isinstance(partner, str) or partner not in self.BUDGET_PARTNERS:
+            raise invalid("Select the paying partner.")
+        if not isinstance(category, str) or category not in self.BUDGET_CATEGORIES:
+            raise invalid("Select an expense category.")
+        raw_date = payload.get("date")
+        try:
+            if not isinstance(raw_date, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw_date):
+                raise ValueError()
+            expense_date = date.fromisoformat(raw_date)
+            if expense_date > datetime.now(timezone(timedelta(hours=5, minutes=30))).date():
+                raise ValueError()
+        except ValueError:
+            raise invalid("Enter a valid expense date, not in the future.") from None
+        raw_amount = payload.get("amount")
+        if not isinstance(raw_amount, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", raw_amount):
+            raise invalid("Enter a valid INR amount, with at most two decimal places.")
+        whole, _, fraction = raw_amount.partition(".")
+        paise = int(whole) * 100 + int(fraction.ljust(2, "0"))
+        if paise <= 0:
+            raise invalid("Amount must be greater than zero.")
+        description = payload.get("description")
+        if not isinstance(description, str) or not 1 <= len(description.strip()) <= 500:
+            raise invalid("Enter an expense description (1-500 characters).")
+        description = description.strip()
+        bill, bill_type = None, None
+        encoded = payload.get("bill")
+        if encoded is not None:
+            if not isinstance(encoded, str) or len(encoded) > ((self.BUDGET_BILL_MAX + 2)//3)*4:
+                raise SecurityError(413, "Bill must be at most 5 MB.", "budget_bill_too_large")
+            try:
+                bill = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error):
+                raise invalid("Invalid bill attachment.") from None
+            if len(bill) > self.BUDGET_BILL_MAX:
+                raise SecurityError(413, "Bill must be at most 5 MB.", "budget_bill_too_large")
+            if bill.startswith(b"%PDF-"):
+                bill_type = "pdf"
+            elif bill.startswith(b"\x89PNG\r\n\x1a\n"):
+                bill_type = "png"
+            elif bill.startswith(b"\xff\xd8\xff"):
+                bill_type = "jpg"
+            else:
+                raise invalid("Upload a PDF, PNG or JPEG bill.")
+        return partner, raw_date, category, description, paise, bill, bill_type
+
+    @staticmethod
+    def _budget_digest(values):
+        partner, raw_date, category, description, paise, bill, bill_type = values
+        canonical = json.dumps([partner, raw_date, category, description, paise, bill_type, hashlib.sha256(bill or b"").hexdigest()], ensure_ascii=False)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def budget_create(self, admin_id, payload):
+        expense_id = payload.get("requestId")
+        if not isinstance(expense_id, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", expense_id):
+            raise SecurityError(400, "Invalid expense request ID.", "invalid_budget_expense")
+        values = self._budget_values(payload)
+        partner, raw_date, category, description, paise, bill, bill_type = values
+        digest = self._budget_digest(values)
+        with self.connect() as db:
+            self._budget_schema(db)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                previous = db.execute("SELECT request_digest, recorded_by FROM admin_partner_expenses WHERE id=?", (expense_id,)).fetchone()
+                if previous:
+                    if previous["request_digest"] != digest or previous["recorded_by"] != admin_id:
+                        raise SecurityError(409, "Expense request ID is already in use.", "budget_request_conflict")
+                else:
+                    if db.execute("SELECT 1 FROM local_admin_audit_log WHERE action='partner_expense_deleted' AND target_type='partner_expense' AND target_id=? LIMIT 1", (expense_id,)).fetchone():
+                        raise SecurityError(409, "This expense was deleted. Start a new expense to record it again.", "budget_request_conflict")
+                    db.execute("INSERT INTO admin_partner_expenses VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                               (expense_id, partner, raw_date, category, description, paise, bill, bill_type, digest, admin_id, iso(utc_now())))
+                    self._audit(db, admin_id, "partner_expense_created", "partner_expense", expense_id, "success",
+                                {"partner": partner, "amountPaise": paise, "hasBill": bill is not None})
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return expense_id
+
+    @staticmethod
+    def _budget_snapshot(row):
+        return {"partner": row["partner"], "date": row["expense_date"],
+                "category": row["category"], "description": row["description"],
+                "amountPaise": row["amount_paise"],
+                "bill": ({"type": row["bill_type"], "size": len(row["bill"]),
+                          "sha256": hashlib.sha256(row["bill"]).hexdigest()}
+                         if row["bill"] is not None else None)}
+
+    @staticmethod
+    def _budget_check_revision(row, payload):
+        revision = payload.get("revision")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
+            raise SecurityError(400, "Reload the expense before changing it.", "invalid_budget_revision")
+        if not row:
+            raise SecurityError(404, "Expense not found.", "budget_expense_missing")
+        if not hmac.compare_digest(row["request_digest"], revision):
+            raise SecurityError(409, "This expense changed. Cancel and reload Budget before trying again.", "budget_expense_conflict")
+
+    def budget_update(self, admin_id, expense_id, payload):
+        values = list(self._budget_values(payload))
+        remove_bill = payload.get("removeBill", False)
+        if not isinstance(remove_bill, bool) or (remove_bill and payload.get("bill") is not None):
+            raise SecurityError(400, "Choose either a replacement bill or remove bill.", "invalid_budget_expense")
+        with self.connect() as db:
+            self._budget_schema(db)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                old = db.execute("SELECT * FROM admin_partner_expenses WHERE id=?", (expense_id,)).fetchone()
+                self._budget_check_revision(old, payload)
+                if not remove_bill and payload.get("bill") is None:
+                    values[5:7] = old["bill"], old["bill_type"]
+                db.execute("UPDATE admin_partner_expenses SET partner=?, expense_date=?, category=?, description=?, amount_paise=?, bill=?, bill_type=?, request_digest=? WHERE id=?",
+                           (*values, self._budget_digest(values), expense_id))
+                new = db.execute("SELECT * FROM admin_partner_expenses WHERE id=?", (expense_id,)).fetchone()
+                before, after = self._budget_snapshot(old), self._budget_snapshot(new)
+                self._audit(db, admin_id, "partner_expense_updated", "partner_expense", expense_id, "success",
+                            {"old": before, "new": after,
+                             "changedFields": [key for key in before if before[key] != after[key]]})
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return expense_id
+
+    def budget_delete(self, admin_id, expense_id, payload):
+        with self.connect() as db:
+            self._budget_schema(db)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                old = db.execute("SELECT * FROM admin_partner_expenses WHERE id=?", (expense_id,)).fetchone()
+                self._budget_check_revision(old, payload)
+                # The stored bill is a BLOB on this row, so DELETE removes it too.
+                db.execute("DELETE FROM admin_partner_expenses WHERE id=?", (expense_id,))
+                self._audit(db, admin_id, "partner_expense_deleted", "partner_expense", expense_id, "success",
+                            {"old": self._budget_snapshot(old), "new": None})
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    def budget_bill(self, expense_id):
+        with self.connect() as db:
+            self._budget_schema(db)
+            row = db.execute("SELECT bill, bill_type FROM admin_partner_expenses WHERE id=?", (expense_id,)).fetchone()
+        if not row or row["bill"] is None:
+            raise SecurityError(404, "Bill not found.", "budget_bill_missing")
+        return row["bill"], row["bill_type"]
 
     def integrity(self) -> dict[str, Any]:
         with self.connect() as db:

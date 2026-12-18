@@ -1,18 +1,28 @@
 let csrfToken = '';
 let activeTab = 'orders';
 let currentOrders = [];
+let outsideDeliveryPage = 1;
+let outsideFollowupOnly = false;
+let billingMonth = (()=>{const parts=Object.fromEntries(new Intl.DateTimeFormat('en',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit'}).formatToParts(new Date()).map(part=>[part.type,part.value]));return `${parts.year}-${parts.month}`;})();
+let externalPaymentMonth = billingMonth;
+let currentExternalPaymentReport = null;
+let customerPage = 1;
+let customerPageSize = 50;
+let gstInvoiceReady = false;
 let orderFilters = {status:'all', payment:'all', fulfillment:'all'};
 let currentShopProducts = [];
 let shopProductStores = [];
 let shopProductFilter = 'all';
+let shopProductPagination = {page:1,pageSize:25,total:0,totalPages:1,globalTotal:0,filters:{shops:[],statuses:[],categories:[]}};
 let currentVendors = [];
 let inventoryShops = [];
 const bulkSelection = new Set();
 let adminFilters = {
-  vendors:{status:'all',category:'all'},
+  vendors:{status:'all',category:'all',gst:'all'},
   'shop-products':{status:'all',category:'all'},
   'shop-product-requests':{status:'all',action:'all'},
   'outside-delivery':{status:'all'},
+  'customer-requests':{status:'all'},
   inventory:{stock:'all',category:'all',department:'all',shop:'all',brand:'all'},
   customers:{status:'all'},
   'payment-alerts':{status:'all',type:'all'},
@@ -39,6 +49,35 @@ const inventoryThumbnail = item => {
     ? `<img class="inventory-thumbnail" data-sources="${encodedSources}" data-index="0" src="${escapeText(source)}" alt="${name}" width="48" height="48" loading="lazy" referrerpolicy="no-referrer">`
     : '<span class="inventory-thumbnail-fallback" role="img" aria-label="Product image unavailable">No image</span>';
 };
+
+// Private-admin click-to-chat only. No automatic messaging or third-party SDK.
+function normalizeWhatsAppPhone(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const input = String(value).trim();
+  if (!input || input.length > 40 || !/^[+\d\s().-]+$/.test(input)) return null;
+  let phone = input.replace(/[\s().-]/g, '');
+  const international = phone.startsWith('+') || phone.startsWith('00');
+  if (phone.startsWith('+')) phone = phone.slice(1);
+  else if (phone.startsWith('00')) phone = phone.slice(2);
+  if (!/^\d+$/.test(phone)) return null;
+  if (!international) {
+    if (/^0[6-9]\d{9}$/.test(phone)) phone = phone.slice(1);
+    if (/^[6-9]\d{9}$/.test(phone)) phone = '91' + phone;
+    else if (!/^91[6-9]\d{9}$/.test(phone)) return null;
+  }
+  if (!/^[1-9]\d{7,14}$/.test(phone)) return null;
+  if (phone.startsWith('91') && !/^91[6-9]\d{9}$/.test(phone)) return null;
+  return phone;
+}
+
+function whatsAppContact(phone, label = 'WhatsApp Customer') {
+  const number = normalizeWhatsAppPhone(phone);
+  if (!number) return '<span class="whatsapp-unavailable muted" title="A valid mobile number is required to open WhatsApp">WhatsApp unavailable</span>';
+  const safeLabel = escapeText(label);
+  // Deliberately omit message text: addresses, order/payment details and admin
+  // session data must not be embedded in an external link.
+  return `<a class="whatsapp-contact" href="https://wa.me/${number}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="${safeLabel} (opens in a new tab)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 11.5a8.5 8.5 0 0 1-12.7 7.4L3 21l1.8-5.3A8.5 8.5 0 1 1 21 11.5Z"/><path d="M8 7.5c0 4 3 7 7 7l1-2-2-1-1 1c-1.5-.5-2.5-1.5-3-3l1-1-1-2Z"/></svg>${safeLabel}</a>`;
+}
 
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
@@ -70,15 +109,25 @@ byId('totp-form').addEventListener('submit', async event => {
 
 byId('logout').addEventListener('click', async () => { try { await api('/api/admin/logout',{method:'POST',body:'{}'}); } finally { location.reload(); } });
 byId('tabs').addEventListener('click', event => { const button=event.target.closest('[data-tab]'); if(!button)return; activeTab=button.dataset.tab; document.querySelectorAll('[data-tab]').forEach(item=>item.classList.toggle('active',item===button)); loadTab(activeTab); });
-byId('search-form').addEventListener('submit', event => { event.preventDefault(); loadTab(activeTab); });
+byId('search-form').addEventListener('submit', event => {
+  event.preventDefault();if(activeTab==='shop-products')shopProductPagination.page=1;if(activeTab==='customers')customerPage=1;loadTab(activeTab);
+});
 byId('content').addEventListener('error', event => { const image=event.target.closest?.('.inventory-thumbnail'); if(!image)return; let sources=[]; try{sources=JSON.parse(decodeURIComponent(image.dataset.sources||''));}catch{} const next=Number(image.dataset.index||0)+1; if(next<sources.length){image.dataset.index=String(next);image.src=sources[next];return;} const fallback=document.createElement('span'); fallback.className='inventory-thumbnail-fallback'; fallback.setAttribute('role','img'); fallback.setAttribute('aria-label','Product image unavailable'); fallback.textContent='No image'; image.replaceWith(fallback); }, true);
 byId('content').addEventListener('change', event => {
+  const billingControl=event.target.closest('[data-billing-month]');
+  if(billingControl){billingMonth=billingControl.value;loadTab('billing-audit');return;}
+  const externalMonth=event.target.closest('[data-external-payment-month]');
+  if(externalMonth){externalPaymentMonth=externalMonth.value;loadTab('orders');return;}
   const orderControl=event.target.closest('[data-order-filter]');
   if(orderControl){orderFilters[orderControl.dataset.orderFilter]=orderControl.value;renderOrdersView();return;}
   const shopControl=event.target.closest('[data-shop-product-filter]');
-  if(shopControl){shopProductFilter=shopControl.value;loadTab(activeTab);return;}
+  if(shopControl){shopProductFilter=shopControl.value;shopProductPagination.page=1;loadTab(activeTab);return;}
+  const customerSizeControl=event.target.closest('[data-customer-page-size]');
+  if(customerSizeControl){customerPageSize=Number(customerSizeControl.value);customerPage=1;loadTab('customers');return;}
   const adminControl=event.target.closest('[data-admin-filter]');
-  if(adminControl){adminFilters[activeTab][adminControl.dataset.adminFilter]=adminControl.value;loadTab(activeTab);return;}
+  if(adminControl){adminFilters[activeTab][adminControl.dataset.adminFilter]=adminControl.value;if(activeTab==='shop-products')shopProductPagination.page=1;if(activeTab==='customers')customerPage=1;loadTab(activeTab);return;}
+  const pageSizeControl=event.target.closest('[data-shop-products-page-size]');
+  if(pageSizeControl){shopProductPagination.pageSize=Number(pageSizeControl.value);shopProductPagination.page=1;loadTab('shop-products');return;}
   const bulkAll=event.target.closest('[data-bulk-select-all]');
   if(bulkAll){
     const resource=bulkAll.dataset.bulkSelectAll;
@@ -92,7 +141,7 @@ byId('content').addEventListener('change', event => {
 function status(message) { byId('app-status').textContent = message || ''; }
 const DEFAULT_VARIANT_SIZE='One Size';
 const DEFAULT_VARIANT_COLOUR='Default';
-const STORE_CATEGORIES=['Clothing & Fashion','Footwear','Accessories','Beauty & Personal Care','Electronics','Gifts','Home & Living'];
+const STORE_CATEGORIES=["Clothing & Fashion","Footwear","Accessories","Beauty & Personal Care","Electronics","Gifts","Groceries","Home & Living","Health & Pharmacy","Health & Nutrition","Baby Care","Pet Supplies","Mobile Accessories","Automotive Accessories","Toys & Games","Stationery & Books","Sports & Fitness","Hardware & Tools","General Store"];
 const PRODUCT_OPTION_MODE_VALUES=new Set(['single','size','colour','both']);
 function defaultProductOptionMode(category){return ['Clothing & Fashion','Footwear'].includes(category)?'both':'single';}
 function inferProductOptionMode(item){
@@ -189,6 +238,22 @@ function formDialog(title, fields, submitLabel='Continue') {
       fieldsRoot.appendChild(label);
     }
     const categoryControl=controlsByName.get('category'),optionModeControl=controlsByName.get('optionMode');
+    const v4ySubcategory=controlsByName.get('subcategory');
+    if(categoryControl&&v4ySubcategory&&v4ySubcategory.tagName==='INPUT'){
+      const suggestions=document.createElement('datalist');
+      suggestions.id='v4y-catalog-subcats-20261020';
+      v4ySubcategory.setAttribute('list',suggestions.id);
+      v4ySubcategory.parentElement.appendChild(suggestions);
+      const update=()=>{
+        suggestions.replaceChildren();
+        for(const label of (V4Y_PRODUCT_SUBCATS_20261020[categoryControl.value]||[])){
+          const option=document.createElement('option');option.value=label;suggestions.appendChild(option);
+        }
+      };
+      categoryControl.addEventListener('change',()=>{v4ySubcategory.value='';update();});
+      update();
+    }
+
     const optionModeField=fields.find(field=>field.name==='optionMode');
     if(categoryControl&&optionModeControl&&optionModeField?.autoCategoryDefault){let touched=false;optionModeControl.addEventListener('change',event=>{if(event.isTrusted)touched=true;});categoryControl.addEventListener('change',()=>{if(touched)return;optionModeControl.value=defaultProductOptionMode(categoryControl.value);optionModeControl.dispatchEvent(new Event('option-mode-sync'));});}
     let settled=false;
@@ -367,7 +432,8 @@ async function editStore(button){
 }
 
 const PRODUCT_DEPARTMENTS=['men','women','kids','unisex'];
-const PRODUCT_CATEGORIES=['Clothing & Fashion','Footwear','Accessories','Beauty & Personal Care','Electronics','Gifts','Home & Living'];
+const PRODUCT_CATEGORIES=STORE_CATEGORIES;
+const V4Y_PRODUCT_SUBCATS_20261020={"Clothing & Fashion":["T-Shirts","Shirts","Jeans","Trousers","Kurta Sets","Anarkali Sets","Sports Bra","Kids Nightwear & Co-ord Sets","Kurtas & Kurtis","Sarees","Blouses","Petticoats","Dresses","Tops","Co-ord Sets","Innerwear","Activewear","Kids Clothing"],"Footwear":["Sports Shoes","Running Shoes","Sneakers","Women's Footwear","Flats","Loafers","Walkers","Casual Shoes","Formal Shoes","Sandals","Slippers & Flip-Flops","Sliders","Clogs & Crocs","Heels","School Shoes"],"Accessories":["Watches","Analog Watches","Digital Watches","Handkerchiefs","Bracelets","Clutch Bags","Decorative Lace","Smart Watches","Fashion Jewellery","Earrings","Necklaces","Bangles","Rings","Handbags","Tote Bags","Backpacks","Wallets","Belts","Hair Accessories","Sunglasses"],"Beauty & Personal Care":["Skin Care","Face Wash","Face Cream","Hair Shampoos","Hair Conditioner","Soaps & Body washes","Creams & Moisturizers","Body Lotion","Body Spray","Body Wash","Hair Oil","Hair Care","Shampoo","Conditioner","Perfume","Deodorant","Makeup","Feminine Care","Oral Care","Bath & Body","Grooming"],"Electronics":["Mobile Phones","Mobile Accessories","Power Tools & Accessories","Personal Care Appliances","Chargers","Power Banks","Audio Accessories","Smart Devices","Electrical Accessories","Home Electronics"],"Gifts":["Gift Hampers","Gift Sets","Gift Box","Decorative Roses","Greeting Cards","Personalised Gifts","Decorative Gifts","Soft Toys"],"Groceries":["Rice & Grains","Flour & Atta","Pulses & Dals","Oil & Ghee","Sugar & Salt","Spices","Tea & Coffee","Breakfast Cereals","Jams & Honey","Snacks","Beverages","Detergents & Cleaning"],"Home & Living":["Bedsheets & Covers","Bath Linens","Bathroom Fittings","Electrical Lighting","Plumbing Supplies","Towels","Kitchenware","Cookware","Home Appliances","Juicers & Mixers","Home Decor","Storage & Organisers","Household Essentials"],"Health & Pharmacy":["Health & Personal Care","First Aid","OTC Medicines","Medical Devices","Wellness Essentials","Hygiene","Pharmacy Products"],"Health & Nutrition":["Protein Powder","Whey Protein","Plant Protein","Creatine","Pre-Workout","Mass Gainers","Amino Acids & BCAA","Vitamins & Minerals","Health Supplements","Sports Nutrition","Protein Bars","Healthy Snacks","Electrolytes & Hydration"],"Baby Care":["Baby Food","Infant Formula","Baby Skin Care","Diapers & Wipes","Feeding Accessories","Baby Clothing","Baby Bath"],"Pet Supplies":["Dog Food","Cat Food","Pet Treats","Pet Grooming","Pet Accessories","Pet Toys","Pet Health"],"Mobile Accessories":["Phone Back Covers","Transparent Back Covers","Tempered Glass","Camera Lens Protectors","Phone Chargers","Wireless Chargers","Cables","Phone Stands","Earphones"],"Automotive Accessories":["Car Dashboard Accessories","Car Chargers","Car Phone Holders","Car Cleaning","Car Fragrances","Two-Wheeler Accessories"],"Toys & Games":["Remote Control Toys","Board Games","Outdoor Toys","Educational Toys","Soft Toys","Action Figures"],"Stationery & Books":["Notebooks","Pens & Pencils","Office Supplies","School Supplies","Books","Art & Craft"],"Sports & Fitness":["Fitness Accessories","Massage & Recovery","Sports Equipment","Yoga Accessories","Gym Accessories","Outdoor Gear"],"Hardware & Tools":["Plumbing & Fittings","Bathroom Fittings","Electrical Supplies","Hand Tools","Power Tools","Fasteners & Adhesives","Tapes & Sealants","Utility Hardware"],"General Store":["Daily Essentials","Household Supplies","Assorted Products","Utility Items"]};
 const PRODUCT_OPTION_MODES=[
   {value:'single',label:'Single stock - no size or colour'},
   {value:'size',label:'Size / volume only'},
@@ -377,20 +443,32 @@ const PRODUCT_OPTION_MODES=[
 const DELIVERY_OPTIONS=[{value:'normal',label:'Site-wide: Normal Mon-Fri; Normal + Express Sat-Sun'}];
 
 function downloadProductCsvTemplate(){
-  const header=['name','description','brand','department','category','subcategory','deliveryType','price','originalPrice','variants','colourName','colourHex','imageFile','imageUrls'];
-  const sample=['Campus Sports Shoes','Sports shoes','Campus','unisex','Footwear','','normal','1720','1720','6:5, 7:5, 8:5, 9:5, 10:5','Multi Color (White/Blue/Green)','','product1_main.jpg|product1_side.jpg|product1_back.jpg',''];
+  const header=['name','description','brand','department','category','subcategory','deliveryType','price','originalPrice','variants','colourName','colourHex','commissionPercent','imageFile','imageUrls'];
+  const sample=['Campus Sports Shoes','Sports shoes','Campus','unisex','Footwear','','normal','1720','1720','6:5, 7:5, 8:5, 9:5, 10:5','Multi Color (White/Blue/Green)','','','product1_main.jpg|product1_side.jpg|product1_back.jpg',''];
   const quote=value=>`"${String(value).replaceAll('"','""')}"`;const blob=new Blob([[header,sample].map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='vibe4you-product-import-template.csv';link.click();URL.revokeObjectURL(link.href);
+}
+function downloadColourProductCsvTemplate(){
+  const header=['name','description','brand','department','category','subcategory','deliveryType','price','originalPrice','variants','colourName','colourHex','commissionPercent','imageFile','imageUrls','productGroup'];
+  const common=['Laive Everyday Handbag','Stylish everyday handbag for women','Laive','women','Accessories','Handbags','normal','950','1299'];
+  const black=[...common,'One Size:2','Black','#000000','','black-front.jpg|black-side.jpg','','LAIVE-BAG-001'];
+  const brown=[...common,'One Size:3','Brown','#8B4513','','brown-front.jpg|brown-side.jpg','','LAIVE-BAG-001'];
+  const quote=value=>String.fromCharCode(34)+String(value).replaceAll(String.fromCharCode(34),'""')+String.fromCharCode(34);
+  const blob=new Blob([[header,black,brown].map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
+  const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='vibe4you-multicolour-product-import-template.csv';link.click();URL.revokeObjectURL(link.href);
 }
 function parseCsv(text){
   const rows=[];let row=[];let field='';let quoted=false;for(let i=0;i<text.length;i++){const ch=text[i];if(quoted){if(ch==='"'&&text[i+1]==='"'){field+='"';i++;}else if(ch==='"')quoted=false;else field+=ch;continue;}if(ch==='"'){quoted=true;continue;}if(ch===','){row.push(field);field='';continue;}if(ch==='\n'){row.push(field.replace(/\r$/,''));rows.push(row);row=[];field='';continue;}field+=ch;}if(quoted)throw new Error('CSV has an unterminated quoted field.');if(field||row.length){row.push(field.replace(/\r$/,''));rows.push(row);}return rows.filter(candidate=>candidate.some(value=>value.trim()));
 }
 function csvImageRequirements(text){
   const rows=parseCsv(text);if(rows.length<2)throw new Error('CSV needs a header row and at least one product.');const headers=rows[0].map((value,index)=>(index===0?value.replace(/^\uFEFF/,''):value).trim());if(new Set(headers).size!==headers.length)throw new Error('CSV headers must be unique.');
-  const required=['name','description','department','category','price','variants','colourName'];for(const key of required)if(!headers.includes(key))throw new Error(`CSV is missing required column: ${key}`);if(!headers.includes('imageFile')&&!headers.includes('imageUrls'))throw new Error('CSV requires imageFile or imageUrls.');const requirements=[];let productRows=0;
+  const required=['name','description','department','category','price','variants','colourName'];for(const key of required)if(!headers.includes(key))throw new Error(`CSV is missing required column: ${key}`);if(!headers.includes('imageFile')&&!headers.includes('imageUrls'))throw new Error('CSV requires imageFile or imageUrls.');const requirements=[],groups=new Map();let productRows=0,ungrouped=0;
   for(const row of rows.slice(1)){
     if(!row.some(value=>value.trim()))continue;
     productRows+=1;
     const values=Object.fromEntries(headers.map((key,index)=>[key,(row[index]??'').trim()]));
+    const commission=(values.commissionPercent||'').trim();
+    if(commission&&!/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/.test(commission))
+      throw new Error('Row '+productRows+': Commission must be a percentage between 0 and 100, with up to two decimals.');
     const local=values.imageFile?values.imageFile.split('|').map(value=>value.trim()):[];
     const direct=(values.imageUrls||'').split('|').map(value=>value.trim()).filter(Boolean);
     if(local.some(fileName=>!fileName))throw new Error('Row '+productRows+': Image filenames must not be empty.');
@@ -401,15 +479,31 @@ function csvImageRequirements(text){
       if(fileName.length>120||fileName.includes('/')||fileName.includes('\\')||/[\x00-\x1f]/.test(fileName))throw new Error('Row '+productRows+': Image file "'+fileName+'" is invalid.');
       requirements.push({row:productRows,fileName});
     }
+    const group=(values.productGroup||'').trim();
+    if(!group){ungrouped+=1;continue;}
+    if(group.length>100||/[\x00-\x1f]/.test(group))throw new Error('Row '+productRows+': Invalid productGroup.');
+    const colour=(values.colourName||'').trim();
+    if(!colour)throw new Error('Row '+productRows+': Grouped products need a colourName.');
+    const keys=['name','description','brand','department','category','subcategory','deliveryType','price','originalPrice','commissionPercent'];
+    const signature=JSON.stringify(keys.map(key=>values[key]||''));
+    const groupKey=group.toLocaleLowerCase();
+    const prior=groups.get(groupKey);
+    if(prior){
+      if(prior.signature!==signature)throw new Error('Row '+productRows+': productGroup "'+group+'" has inconsistent product details, prices or commission.');
+      if(prior.colours.has(colour.toLocaleLowerCase()))throw new Error('Row '+productRows+': productGroup "'+group+'" repeats colour "'+colour+'".');
+      prior.colours.add(colour.toLocaleLowerCase());
+    }else groups.set(groupKey,{signature,colours:new Set([colour.toLocaleLowerCase()])});
   }
-  if(!productRows)throw new Error('CSV needs at least one product row.');if(productRows>100)throw new Error('Upload a maximum of 100 products at a time.');return {productRows,requirements};
+  if(!productRows)throw new Error('CSV needs at least one product row.');
+  if(productRows>100)throw new Error('Upload a maximum of 100 products at a time.');
+  return {productRows:ungrouped+groups.size,csvRows:productRows,requirements};
 }
 function selectedImageMap(files){const map=new Map();for(const file of files||[]){if(map.has(file.name))throw new Error(`More than one selected image is named "${file.name}".`);map.set(file.name,file);}return map;}
 async function bulkUploadStoreProducts(){
   const applications=(await api('/api/admin/vendors')).applications.filter(item=>item.status==='ACTIVE');if(!applications.length)throw new Error('There are no active shops available for product import.');
   const values=await formDialog('Bulk upload products',[
     {name:'applicationId',label:'Publish products for',type:'select',required:true,options:applications.map(item=>({value:item.id,label:`${item.shopName} - ${item.ownerName}`}))},
-    {name:'csv',label:'Product CSV',type:'file',accept:'.csv,text/csv',required:true,help:'Use imageFile as main.jpg|side.jpg|back.jpg (up to 8 images total per product). The first file is the main image. Keep deliveryType as normal; the site automatically offers Normal Mon-Fri and Normal + Express Sat-Sun for every product.'},
+    {name:'csv',label:'Product CSV',type:'file',accept:'.csv,text/csv',required:true,help:'Optional commissionPercent CSV column sets the per-product commission at creation (for example 3). Use imageFile as main.jpg|side.jpg|back.jpg (up to 8 images per colour). Use productGroup to combine multiple colours under one product. The first file is the main image. Keep deliveryType as normal; the site automatically offers Normal Mon-Fri and Normal + Express Sat-Sun for every product.'},
     {name:'imageFiles',label:'Select the local product images referenced by the CSV',type:'file',accept:ADMIN_IMAGE_ACCEPT,multiple:true,previewImages:true,help:'Select ALL local files named in imageFile, including gallery images. Use | to separate filenames in the CSV. Extract ZIP archives before selecting files; images upload before publishing.'},
   ],'Review import');if(!values)return;
   const csvFile=values.csv;if(!(csvFile instanceof File)||!csvFile.size)throw new Error('Choose a CSV file.');if(csvFile.size>1024*1024)throw new Error('CSV must be 1 MB or smaller.');const csvText=await csvFile.text();const plan=csvImageRequirements(csvText);const selected=selectedImageMap(values.imageFiles||[]);const requiredFiles=new Map();
@@ -436,6 +530,25 @@ async function createStoreProduct(){
   const payload={applicationId:values.applicationId,name:values.name,description:values.description,brand:values.brand||undefined,department:values.department,category:values.category,subcategory:values.subcategory||undefined,deliveryType:values.deliveryType,pricePaise:Math.round(price*100),originalPricePaise:Math.round(originalPrice*100),colourVariants,attributes:{optionMode:values.optionMode},tryAtHomeEnabled:values.tryAtHomeEnabled==='true',exchangeAvailable:values.exchangeAvailable==='true',outsideNeemuchDeliveryEnabled:values.outsideNeemuchDeliveryEnabled==='true'};
   await api('/api/admin/shop-products',{method:'POST',body:JSON.stringify(payload)});status(`${values.name} published successfully (${productOptionModeLabel(values.optionMode)}).`);
 }
+ async function editProductCommission(button){
+  const item=currentShopProducts.find(product=>product.id===button.dataset.id);
+  if(!item)throw new Error('Product not found. Refresh and try again.');
+  const isCustom=item.commissionOverrideBasisPoints!==null&&item.commissionOverrideBasisPoints!==undefined;
+  const currentBasis=Number(item.commissionBasisPoints??500);
+  const values=await formDialog('Product commission — private admin only',[
+    {name:'mode',label:'Commission',type:'select',required:true,value:isCustom?'custom':'default',options:[{value:'default',label:'Default (5%)'},{value:'custom',label:'Custom rate for this product'}]},
+    {name:'rate',label:'Custom commission (%)',type:'number',required:true,value:(currentBasis/100).toFixed(2),min:0,max:100,step:'0.01',help:'Applies only to this product. Reset to Default (5%) at any time.'},
+  ],'Save commission');if(!values)return;
+  if(!['default','custom'].includes(values.mode))throw new Error('Choose default or custom commission.');
+  const value=Number(values.rate);
+  if(values.mode==='custom'&&(!Number.isFinite(value)||value<0||value>100||Math.round(value*100)!==value*100))throw new Error('Enter a commission between 0 and 100 with at most two decimal places.');
+  const override=values.mode==='default'?null:Math.round(value*100);
+  const effective=override===null?500:override;
+  const preview=item.pricePaise+Math.floor((item.pricePaise*effective+5000)/10000);
+  if(preview>item.originalPricePaise)throw new Error('Commission would take the customer price above this product’s recorded MRP. Reduce the rate or review the genuine MRP first.');
+  await api(`/api/admin/shop-products/${encodeURIComponent(item.id)}/commission`,{method:'PATCH',body:JSON.stringify({commissionBasisPoints:override})});
+  status(`Commission saved for ${item.name}: ${(effective/100).toFixed(2)}% (${override===null?'default':'custom'}).`);
+ }
 async function editStoreProduct(button){
   const item=currentShopProducts.find(product=>product.id===button.dataset.id);if(!item)throw new Error('Product details are no longer available. Refresh and try again.');
   const live=(await api(`/api/admin/inventory?low=0&q=${encodeURIComponent(item.id)}`)).inventory||[];const liveById=new Map(live.map(row=>[row.variantId,Number(row.stock)]));
@@ -470,7 +583,7 @@ async function toggleOutsideNeemuchDelivery(button){
 }
 async function reasonFor(title){const values=await formDialog(title,[{name:'reason',label:'Reason',type:'textarea',required:true,maxLength:1000}],'Continue');return values?.reason||null;}
 async function codCollectionMethodFor(){
-  const values=await formDialog('Mark COD payment as paid',[{name:'collectionMethod',label:'Money was actually collected via',type:'select',required:true,options:[{value:'cash',label:'Cash'},{value:'upi_at_delivery',label:'UPI at delivery'}]}],'Mark as Paid');
+  const values=await formDialog('Mark COD balance as paid',[{name:'collectionMethod',label:'Remaining money was actually collected via',type:'select',required:true,options:[{value:'cash',label:'Cash'},{value:'upi_at_delivery',label:'UPI at delivery'}]}],'Mark as Paid');
   return values?.collectionMethod||null;
 }
 async function lateFeeCollectionMethodFor(){
@@ -491,9 +604,10 @@ async function cancellationReasonFor(){
 }
 async function refundCancellationReasonFor(order){
   const options=['Product unavailable','Size/color unavailable','Store unable to fulfil','Customer requested cancellation','Duplicate order','Delivery not serviceable','Other'].map(value=>({value,label:value}));
-  const amount=Number(order?.grandTotal||0);
-  const paymentMethod=String(order?.paymentMethod||'online').toUpperCase();
-  const amountText=Number.isFinite(amount)?amount.toFixed(0):String(order?.grandTotal||'');
+  const codAdvance=order?.paymentMethod==='cod'&&order?.codAdvancePaid===true;
+  const amount=Number(codAdvance?order?.codAdvanceAmount:order?.grandTotal||0);
+  const paymentMethod=codAdvance?'COD booking':String(order?.paymentMethod||'online').toUpperCase();
+  const amountText=Number.isFinite(amount)?amount.toFixed(0):String(codAdvance?order?.codAdvanceAmount:order?.grandTotal||'');
   const values=await formDialog(`Refund ₹${amountText} and cancel order`,[
     {name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},
     {name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:500},
@@ -512,14 +626,23 @@ async function inventoryAdjustment(){const values=await formDialog('Adjust inven
 async function quoteOutsideDelivery(request){
   const current=request.quote||{};
   const values=await formDialog('Send outside-Neemuch delivery quote',[
-    {name:'deliveryFee',label:'Delivery charge (Rs)',type:'number',required:true,min:1,max:10000,step:'1',value:current.deliveryFee??''},
-    {name:'estimatedDelivery',label:'Estimated delivery time',maxLength:120,value:current.estimatedDelivery||'',placeholder:'Example: 2 or 3-5 business days',help:'You can enter just a number of days (for example 2), or a range such as 3-5 business days.'},
+    {name:'rateType',label:'Delivery rates',type:'select',required:true,options:[{value:'standard',label:'Standard: Prepaid ₹100 / COD ₹150'},{value:'custom',label:'Custom: set Prepaid and COD charges'}],value:current.rateType||'standard'},
+    {name:'deliveryFee',label:'Custom Prepaid delivery charge (Rs, if Custom selected)',type:'number',min:1,max:10000,step:'1',value:current.rateType==='custom'?current.deliveryFee:''},
+    {name:'codDeliveryFee',label:'Custom COD delivery charge (Rs, if Custom selected)',type:'number',min:1,max:10000,step:'1',value:current.rateType==='custom'&&Number.isInteger(current.codDeliveryFee)?current.codDeliveryFee:''},
+    {name:'estimatedDelivery',label:'Estimated delivery time - Prepaid',maxLength:120,value:current.estimatedDelivery||'',placeholder:'Example: 2 or 3-5 business days',help:'You can enter just a number of days (for example 2), or a range such as 3-5 business days.'},
+    {name:'codEstimatedDelivery',label:'Estimated delivery time - COD',maxLength:120,value:current.codEstimatedDelivery||'',placeholder:'Example: 4 or 5-7 business days',help:'Optional. If you leave it empty, COD shows the Prepaid time.'},
     {name:'note',label:'Message to customer (optional)',type:'textarea',maxLength:500,value:current.note||''},
   ],'Send Payment Request');
   if(!values)return false;
-  const fee=Number(values.deliveryFee);if(!Number.isFinite(fee)||fee<1||fee>10000)throw new Error('Enter a delivery charge between Rs 1 and Rs 10,000.');
-  await api(`/api/admin/outside-delivery-requests/${encodeURIComponent(request.id)}/quote`,{method:'PATCH',body:JSON.stringify({deliveryFee:fee,estimatedDelivery:String(values.estimatedDelivery||'').trim(),note:String(values.note||'').trim()})});
-  status('Delivery charge confirmed. The customer can now pay securely from Delivery Requests.');
+  const custom=values.rateType==='custom';
+  const fee=custom?Number(values.deliveryFee):undefined,codFee=custom?Number(values.codDeliveryFee):undefined;
+  if(custom&&(!Number.isSafeInteger(fee)||fee<1||fee>10000))throw new Error('Enter a whole-number Prepaid delivery charge between Rs 1 and Rs 10,000.');
+  if(custom&&(!Number.isSafeInteger(codFee)||codFee<1||codFee>10000))throw new Error('Enter a whole-number COD delivery charge between Rs 1 and Rs 10,000.');
+  const sent=await api(`/api/admin/outside-delivery-requests/${encodeURIComponent(request.id)}/quote`,{method:'PATCH',body:JSON.stringify({rateType:values.rateType,deliveryFee:fee,codDeliveryFee:codFee,estimatedDelivery:String(values.estimatedDelivery||'').trim(),codEstimatedDelivery:String(values.codEstimatedDelivery||'').trim(),note:String(values.note||'').trim()})});
+  const devices=Number(sent?.request?.alertDevices)||0;
+  status('Delivery quote confirmed. The customer can choose Prepaid or COD from Delivery Requests. '+(devices
+    ?`A notification is being sent to ${devices===1?'their device':devices+' of their devices'}.`
+    :'They have not turned on notifications, so please call or message them.'));
   return true;
 }
 async function rejectOutsideDelivery(request){
@@ -528,16 +651,317 @@ async function rejectOutsideDelivery(request){
   status('Outside delivery request rejected and the reason is visible to the customer.');
   return true;
 }
-function bulkToolbar(resource,statuses){return `<div class="actions bulk-toolbar"><label class="bulk-select bulk-select-all"><input type="checkbox" id="bulk-select-all-${resource}" data-bulk-select-all="${resource}"> Select all</label><span><strong id="bulk-count-${resource}">0</strong> selected</span><select data-bulk-target="${resource}"><option value="">Bulk action...</option>${statuses.map(value=>`<option value="${value}">${escapeText(value.replaceAll('_',' '))}</option>`).join('')}</select><button data-action="bulk-transition" data-resource="${resource}">Apply once</button></div>`;}
+function externalRefundMethodLabel(value){return ({upi:'UPI',bank_transfer:'bank transfer',cash:'cash'})[value]||String(value||'-');}
+function canRefundExternalOrder(order){return Boolean(order.externalPayment)&&!order.externalRefund&&['paid','refunded'].includes(order.paymentStatus)&&order.fulfillmentRequired!==false&&['payment_review_required','placed','confirmed','preparing','packed','out_for_delivery'].includes(order.status);}
+async function recordExternalRefund(order){
+  const paise=Number(order.externalPayment?.amountPaise),amount=paise/100;
+  if(!Number.isSafeInteger(amount)||amount<=0)throw new Error('This order has no valid paid amount. Refresh the page.');
+  const requested=order.cancellationRequest;
+  if(order.status==='out_for_delivery'&&requested&&Number(requested.feeDue||0)>0&&requested.feePaid!==true)throw new Error(`Collect the Rs ${requested.feeDue} cancellation fee first, using the button on this order.`);
+  const dateParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(part=>[part.type,part.value]));
+  const today=`${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+  const options=['Product unavailable','Size/color unavailable','Store unable to fulfil','Customer requested cancellation','Duplicate order','Delivery not serviceable','Other'].map(value=>({value,label:value}));
+  const values=await formDialog(`Refund ₹${amount} and cancel order`,[
+    {name:'reasonType',label:'Cancellation reason (the customer will see this)',type:'select',required:true,options,value:order.cancellationRequest?.status==='requested'?'Customer requested cancellation':options[0].value},
+    {name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:450},
+    {name:'method',label:'How did you return the money?',type:'select',required:true,value:order.externalPayment.method,options:[{value:'upi',label:'UPI'},{value:'bank_transfer',label:'Bank transfer'},{value:'cash',label:'Cash'}]},
+    {name:'refundDate',label:'Date the money was returned',type:'date',required:true,value:today,min:order.externalPayment.paymentDate,max:today},
+    {name:'reference',label:'Refund UPI UTR / bank transaction ID / cash receipt ID',required:true,minLength:6,maxLength:50,help:'Letters, numbers and - only. For UPI or bank transfer, enter the ID of the refund, not of the original payment.'},
+    {name:'confirmation',label:`I have already returned the full ₹${amount} to the customer`,type:'select',required:true,value:'',options:[{value:'',label:'Choose confirmation'},{value:'sent',label:`Yes, ₹${amount} has been returned`}],help:'This does not send any money. It records your refund, cancels the order and returns the stock. It cannot be undone.'},
+  ],'Record Refund & Cancel');
+  if(!values)return false;
+  const type=String(values.reasonType||'').trim(),details=String(values.details||'').trim();
+  if(type==='Other'&&!details)throw new Error('Enter the cancellation reason in Additional details.');
+  if(values.confirmation!=='sent')throw new Error('Return the money first, then confirm it here.');
+  const reason=details&&type!=='Other'?`${type}: ${details}`:(details||type);
+  let result;
+  try{result=await api(`/api/admin/orders/${encodeURIComponent(order.id)}/external-refund-cancel`,{method:'PATCH',body:JSON.stringify({method:values.method,amount,refundDate:values.refundDate,reference:String(values.reference||'').trim(),reason,refundSent:true})});}
+  // a colleague may have changed the order meanwhile: show it as it is now, then the reason for the refusal
+  catch(cause){await loadTab(activeTab);throw cause;}
+  status(result.idempotent?`The refund was already recorded for ${order.id}.`:`Refund recorded. ${order.id} is cancelled and the customer can see the reason.`);
+  return true;
+}
+async function confirmOutsideDeliveryPayment(request){
+  const amount=Number(request.quote?.grandTotal);
+  if(!Number.isSafeInteger(amount)||amount<=0)throw new Error('Confirm a delivery quote before recording payment.');
+  const dateParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(part=>[part.type,part.value]));
+  const values=await formDialog(`Verify external payment for ${request.id}`,[
+    {name:'method',label:'Payment method',type:'select',required:true,options:[{value:'upi',label:'UPI / direct QR'},{value:'bank_transfer',label:'Bank transfer'},{value:'cash',label:'Cash'}]},
+    {name:'amount',label:'Exact amount received (Rs)',type:'number',required:true,min:amount,max:amount,step:'1',value:amount,help:'Must match the confirmed product and delivery total.'},
+    {name:'paymentDate',label:'Actual payment date',type:'date',required:true,value:`${dateParts.year}-${dateParts.month}-${dateParts.day}`},
+    {name:'reference',label:'UPI UTR / bank transaction ID / unique cash receipt ID',required:true,minLength:6,maxLength:50,help:'The same reference cannot be used for another order.'},
+    {name:'verification',label:'I checked the actual bank credit or cash received',type:'select',required:true,options:[{value:'',label:'Choose verification'},{value:'verified',label:'Yes, credit or cash is verified'}],help:'A customer screenshot or UTR alone is not proof of payment.'},
+  ],'Verify & Confirm Paid Order');
+  if(!values)return false;
+  if(values.verification!=='verified')throw new Error('Check the actual credit before confirming payment.');
+  const received=Number(values.amount);
+  if(!Number.isSafeInteger(received)||received!==amount)throw new Error('Received amount must match the confirmed quote.');
+  const result=await api(`/api/admin/outside-delivery-requests/${encodeURIComponent(request.id)}/external-payment`,{method:'PATCH',body:JSON.stringify({method:values.method,amount:received,paymentDate:values.paymentDate,reference:String(values.reference||'').trim(),bankCreditVerified:true})});
+  status(`${result.idempotent?'Already recorded':'External payment recorded'} on order ${result.order.id}. ${result.order.status==='payment_review_required'?'Stock needs manual review.':''}`);
+  return true;
+}
+async function linkManualOrderAccount(order,unlink=false){
+  if(unlink){
+    if(!confirm('Unlink this order from the customer account? Automatic claiming will stay blocked until an admin links it again.'))return false;
+    await api(`/api/admin/orders/${encodeURIComponent(order.id)}/customer-account`,{method:'PATCH',body:JSON.stringify({customerId:null})});
+    status('Customer account unlinked.');return true;
+  }
+  const result=await api(`/api/admin/orders/${encodeURIComponent(order.id)}/customer-accounts`);
+  if(!result.accounts.length){status(`No customer account matches ${result.phone}.`);return false;}
+  const values=await formDialog('Link to customer account',[
+    {name:'customerId',label:`Matching accounts for ${result.phone}`,type:'select',required:true,options:result.accounts.map(account=>({value:account.id,label:`${account.name||'Customer'} | ${account.id} | ${account.phoneVerified?'OTP verified':'Phone not OTP verified - admin confirmation required'}`}))},
+    {name:'confirmLink',label:'Confirm that this order belongs to the selected customer',type:'select',required:true,options:[{value:'',label:'Choose confirmation'},{value:'yes',label:'I confirm this customer owns the order'}]},
+  ],'Confirm link');
+  if(!values||values.confirmLink!=='yes')return false;
+  await api(`/api/admin/orders/${encodeURIComponent(order.id)}/customer-account`,{method:'PATCH',body:JSON.stringify({customerId:values.customerId})});
+  status('Order linked to customer account.');return true;
+}
+async function createManualOrder(){
+  const area=await formDialog('Create manual order',[
+    {name:'area',label:'Where is it delivered?',type:'select',required:true,fullWidth:true,options:[
+      {value:'local',label:'Neemuch (our own delivery)'},{value:'outside',label:'Outside Neemuch (courier)'}]},
+  ],'Continue');
+  if(!area)return false;
+  const outside=area.area==='outside';
+  const snapshot=await api('/api/admin/inventory');
+  const options=(snapshot.inventory||[]).filter(item=>item.stock>0&&item.gstHidden!==true&&(!outside||item.outsideDelivery===true)).map(item=>({
+    value:`${item.productId}|${item.variantId}`,
+    label:`${item.productName} · ${item.colour||''} ${item.size||''} · ${item.stock} in stock`,
+  }));
+  if(!options.length)throw new Error(outside?'No product with stock is marked for delivery outside Neemuch.':'No products with stock are available.');
+  const values=await formDialog(outside?'Manual order: outside Neemuch':'Manual order: Neemuch',[
+    {name:'source',label:'Order received through',type:'select',required:true,options:[{value:'whatsapp',label:'WhatsApp'},{value:'phone',label:'Phone'},{value:'instagram',label:'Instagram'},{value:'in_person',label:'In person'}]},
+    {name:'product',label:'Product and option',type:'select',required:true,options},
+    {name:'quantity',label:'Quantity',type:'number',required:true,min:1,max:10,step:1,value:1},
+    {name:'customerId',label:'Registered customer ID (optional)',help:'Leave blank to match an OTP-verified account automatically. Entering an ID confirms that this account owns the order.'},
+    {name:'name',label:'Customer name',required:true,maxLength:80},
+    {name:'phone',label:'Customer phone',required:true,maxLength:16},
+    {name:'street',label:'Street address',required:true,maxLength:200},
+    {name:'city',label:'City',required:true,value:outside?'':'Neemuch',maxLength:80},
+    ...(outside?[{name:'state',label:'State (full name, for example Rajasthan)',required:true,maxLength:80}]:[]),
+    {name:'pincode',label:'Delivery PIN',required:true,minLength:6,maxLength:6},
+    ...(outside?[{name:'deliveryFee',label:'Courier charge (Rs)',type:'number',required:true,min:1,max:10000,step:1,
+      help:'The amount agreed with the customer. It is added to the product price.'}]:[
+    {name:'latitude',label:'Latitude (if delivery zone requires a map pin)',type:'number',step:'any'},
+    {name:'longitude',label:'Longitude (if delivery zone requires a map pin)',type:'number',step:'any'}]),
+  ],'Create Unpaid Order');
+  if(!values)return false;
+  const [productId,variantId]=String(values.product||'').split('|');
+  const quantity=Number(values.quantity);
+  if(!productId||!variantId||!Number.isSafeInteger(quantity)||quantity<1||quantity>10)throw new Error('Choose a valid product and quantity.');
+  const normalized=await api('/api/admin/normalize-phone',{method:'POST',body:JSON.stringify({phone:String(values.phone||'')})});
+  const address={name:String(values.name||'').trim(),phone:normalized.phone,street:String(values.street||'').trim(),city:String(values.city||'').trim(),state:outside?String(values.state||'').trim():'Madhya Pradesh',pincode:String(values.pincode||'').trim()};
+  if(!outside&&(values.latitude!==''||values.longitude!=='')){
+    if(values.latitude===''||values.longitude==='')throw new Error('Enter both map coordinates.');
+    address.latitude=Number(values.latitude);address.longitude=Number(values.longitude);
+  }
+  const body={items:[{productId,variantId,quantity}],address,deliveryMethod:outside?'outstation':'standard',source:values.source,clientKey:crypto.randomUUID()};
+  if(outside)body.deliveryFee=Number(values.deliveryFee);
+  if(String(values.customerId||'').trim())body.customerId=String(values.customerId).trim();
+  const result=await api('/api/admin/manual-orders',{method:'POST',body:JSON.stringify(body)});
+  status(`Unpaid manual order ${result.order.id} created for Rs ${result.order.grandTotal}. Verify the actual payment before marking it paid.`);
+  return true;
+}
+async function cashfreeRefundAction(action,button){
+  const order=currentOrders.find(item=>item.id===button.dataset.id);
+  if(!order)throw new Error('Order details are no longer available. Refresh and try again.');
+  const patch=body=>api('/api/admin/orders/'+encodeURIComponent(order.id)+'/cashfree-refund',{method:'PATCH',body:JSON.stringify(body)});
+  if(action==='cashfree-payment-check'){
+    const verified=await patch({action:'verify'});
+    const needsReview=verified.order&&['payment_review_required','cancelled'].includes(verified.order.status);
+    status(verified.status==='refunded'?'Cashfree confirms the payment and it has already been refunded.':verified.status==='success'?(needsReview?'Cashfree confirms the payment, but this order needs your attention (no stock, or it was cancelled). See the payment alert and refund or fulfil it.':'Cashfree confirms the payment. The order has been updated.'):verified.status==='failed'?'Cashfree reports no completed payment for this order.':'Cashfree has not received a payment for this order yet. Check again later.');
+    return true;
+  }
+  if(action==='cashfree-refund-check'){
+    const checked=await patch({action:'reconcile'});
+    status(checked.status==='processed'?'Cashfree confirmed the refund. The order is refunded and cancelled.':'Cashfree reports the refund as '+checked.status+'. The order has not been changed yet.');
+    return true;
+  }
+  const values=await formDialog('Refund order '+order.id+' through Cashfree',[
+    {name:'reason',label:'Cancellation reason (the customer will see this)',required:true,minLength:3,maxLength:500,help:'This sends the full amount of Rs '+order.grandTotal+' back to the customer through Cashfree. The order is cancelled and its stock released only after Cashfree confirms the refund.'},
+    {name:'confirmation',label:'Type REFUND to confirm',required:true},
+  ],'Refund via Cashfree');
+  if(!values)return false;
+  if(values.confirmation!=='REFUND')throw new Error('Confirmation did not match. Nothing was refunded.');
+  const result=await patch({action:'initiate',reason:String(values.reason||'').trim()});
+  status(result.status==='processed'?'Cashfree confirmed the refund. The order is refunded and cancelled.':result.status==='failed'?'Cashfree did not accept the refund (cancelled or rejected). Nothing was refunded and the order is still paid. You can try the refund again.':'Refund submitted to Cashfree and still processing. Use Check Cashfree refund status until it completes.');
+  return true;
+}
+const SHIPPABLE_ORDER_STATUSES=['placed','confirmed','preparing','packed'];
+function canEditOrderAddress(order){return SHIPPABLE_ORDER_STATUSES.includes(order.status)&&order.fulfillmentRequired!==false&&order.isPaymentTestOrder!==true&&order.paymentStatus!=='refunded'&&!order.externalRefund&&!activeRefundRequest(order);}
+function addressDialogFields(address={}){
+  return [
+    {name:'name',label:'Name',required:true,maxLength:80,value:address.name||''},
+    {name:'phone',label:'Phone',required:true,maxLength:16,value:address.phone||''},
+    {name:'alternatePhone',label:'Alternate phone (optional)',maxLength:16,value:address.alternatePhone||''},
+    {name:'street',label:'Street address',required:true,maxLength:200,value:address.street||'',fullWidth:true},
+    {name:'city',label:'City',required:true,maxLength:80,value:address.city||''},
+    {name:'state',label:'State (full name)',required:true,maxLength:80,value:address.state||''},
+    {name:'pincode',label:'PIN code',required:true,minLength:6,maxLength:6,value:address.pincode||''},
+    {name:'latitude',label:'Latitude (optional; needed for a map delivery zone)',type:'number',step:'any',value:'',
+     help:address.latitude!=null&&address.longitude!=null?`Saved map pin: ${address.latitude}, ${address.longitude}. Left empty, it is kept only while street, city, state and PIN stay the same; otherwise it is removed.`:''},
+    {name:'longitude',label:'Longitude (optional)',type:'number',step:'any',value:''},
+  ];
+}
+function addressFromDialog(values){
+  const address={};
+  for(const key of ['name','phone','street','city','state','pincode'])address[key]=String(values[key]||'').trim();
+  const alternate=String(values.alternatePhone||'').trim();if(alternate)address.alternatePhone=alternate;
+  const latitude=String(values.latitude??'').trim(),longitude=String(values.longitude??'').trim();
+  if(latitude||longitude){
+    if(!latitude||!longitude)throw new Error('Enter both map coordinates, or leave both empty. Nothing was changed.');
+    address.latitude=Number(latitude);address.longitude=Number(longitude);
+  }
+  return address;
+}
+async function orderForChange(orderId){
+  const order=(await api(`/api/admin/orders/${encodeURIComponent(orderId)}`)).order;
+  if(!canEditOrderAddress(order))throw new Error('This order can no longer be changed (it is shipped, delivered, cancelled or being refunded). Refresh the page.');
+  return order;
+}
+async function editOrderAddress(orderId){
+  const order=await orderForChange(orderId);
+  const openRequest=order.cancellationRequest?.status==='requested';
+  const fields=[...addressDialogFields(order.address),
+    {name:'reason',label:'Reason for the change (private, kept in the history)',required:true,minLength:3,maxLength:500,fullWidth:true,
+     help:order.trackingId?'A courier tracking ID is already saved: check the courier label too.':'The old address is kept in the history.'}];
+  if(openRequest)fields.push({name:'withdraw',label:'Customer cancellation request',type:'select',value:'keep',options:[
+    {value:'keep',label:'Keep it open'},{value:'withdraw',label:'It was only about the address: mark it withdrawn'}],
+    help:'Withdrawing it lets the order continue. No refund is made either way.'});
+  const values=await formDialog(`Edit delivery address for ${order.id}`,fields,'Save address');
+  if(!values)return false;
+  const result=await api(`/api/admin/orders/${encodeURIComponent(order.id)}/address`,{method:'PATCH',body:JSON.stringify({address:addressFromDialog(values),reason:String(values.reason||'').trim(),withdrawCancellationRequest:values.withdraw==='withdraw'})});
+  status(`Delivery address saved for ${order.id}.${result.deliveryRequestUpdated?' The outside delivery request was updated too.':''}${result.auditRecorded===false?' Warning: the audit log entry could not be saved.':''}`);
+  return true;
+}
+async function cancelAndReplaceOrder(orderId){
+  const order=await orderForChange(orderId);
+  if(order.paymentMethod!=='cashfree'||order.paymentStatus!=='paid')throw new Error('Only a paid Cashfree order can be replaced this way.');
+  const openRequest=order.cancellationRequest?.status==='requested';
+  const localOrder=order.deliveryMethod!=='outstation'&&!order.deliveryRequestId;
+  const extra=[];
+  if(openRequest)extra.push({name:'cancellation',label:'This customer asked to cancel the order',type:'select',required:true,fullWidth:true,value:'',options:[
+    {value:'',label:'Choose before replacing...'},{value:'close',label:'It was only about the address: close the request and replace'}],
+    help:'If they want their money back, press Cancel here and use Refund via Cashfree.'});
+  if(localOrder)extra.push({name:'area',label:'Delivery area of the new address',type:'select',fullWidth:true,value:'local',options:[
+    {value:'local',label:'Local delivery (stop if the PIN is not a local one)'},{value:'courier',label:'Courier: the new address is outside the local area'}],
+    help:'Courier is possible only for a single product line that allows delivery outside Neemuch. Totals and delivery charge stay the same.'});
+  const values=await formDialog(`No refund will be issued: replace ${order.id}`,[
+    ...extra,
+    ...addressDialogFields(order.address),
+    {name:'reason',label:'Reason (the customer will see this)',required:true,minLength:3,maxLength:500,fullWidth:true},
+    {name:'confirmation',label:`No refund will be issued. Type ${order.id} to confirm`,required:true,maxLength:40,fullWidth:true,
+     help:`This cancels ${order.id} and creates a new paid order with the same items for the address above. The Rs ${order.grandTotal} already paid moves to the new order. Totals and delivery charge stay the same.`},
+  ],'Cancel (no refund) & replace');
+  if(!values)return false;
+  if(String(values.confirmation||'').trim()!==order.id)throw new Error('The order ID did not match. Nothing was changed.');
+  const result=await api(`/api/admin/orders/${encodeURIComponent(order.id)}/cancel-and-replace`,{method:'POST',body:JSON.stringify({address:addressFromDialog(values),reason:String(values.reason||'').trim(),confirmation:order.id,closeCancellationRequest:values.cancellation==='close',courierOutsideLocalArea:values.area==='courier'})});
+  status(`${order.id} replaced by ${result.orderId}. No refund was issued.${result.auditRecorded===false?' Warning: the audit log entry could not be saved.':''}`);
+  return true;
+}
+async function confirmExistingOrderPayment(order){
+  const amount=Number(order.grandTotal);
+  const dateParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(part=>[part.type,part.value]));
+  const values=await formDialog(`Verify payment for ${order.id}`,[
+    {name:'method',label:'Payment method',type:'select',required:true,options:[{value:'upi',label:'UPI / direct QR'},{value:'bank_transfer',label:'Bank transfer'},{value:'cash',label:'Cash'}]},
+    {name:'amount',label:'Exact amount received (Rs)',type:'number',required:true,min:amount,max:amount,step:1,value:amount},
+    {name:'paymentDate',label:'Actual payment date',type:'date',required:true,value:`${dateParts.year}-${dateParts.month}-${dateParts.day}`},
+    {name:'reference',label:'UTR / bank transaction ID / unique cash receipt ID',required:true,minLength:6,maxLength:50},
+    {name:'verification',label:'I checked the actual bank credit or cash received',type:'select',required:true,options:[{value:'',label:'Choose verification'},{value:'verified',label:'Yes, credit or cash is verified'}],help:'A customer screenshot or UTR alone is not proof of payment.'},
+  ],'Verify & Confirm Paid Order');
+  if(!values)return false;
+  if(values.verification!=='verified'||Number(values.amount)!==amount)throw new Error('Verify the exact received amount before confirming.');
+  const result=await api(`/api/admin/orders/${encodeURIComponent(order.id)}/external-payment`,{method:'PATCH',body:JSON.stringify({method:values.method,amount,paymentDate:values.paymentDate,reference:String(values.reference||'').trim(),bankCreditVerified:true})});
+  status(`${result.idempotent?'Already recorded':'External payment recorded'} on order ${result.order.id}. ${result.order.status==='payment_review_required'?'Stock needs manual review.':''}`);
+  return true;
+}
+const BULK_PRODUCT_FEATURE_ACTIONS={
+  'outside-delivery-enable':{feature:'outsideNeemuchDeliveryEnabled',enabled:true,label:'Enable Outside Delivery'},
+  'outside-delivery-disable':{feature:'outsideNeemuchDeliveryEnabled',enabled:false,label:'Disable Outside Delivery'},
+  'exchange-enable':{feature:'exchangeAvailable',enabled:true,label:'Enable Exchange'},
+  'exchange-disable':{feature:'exchangeAvailable',enabled:false,label:'Disable Exchange'},
+  'try-at-home-enable':{feature:'tryAtHomeEnabled',enabled:true,label:'Enable Try at Home'},
+  'try-at-home-disable':{feature:'tryAtHomeEnabled',enabled:false,label:'Disable Try at Home'},
+};
+function bulkToolbar(resource,statuses){return `<div class="actions bulk-toolbar"><label class="bulk-select bulk-select-all"><input type="checkbox" id="bulk-select-all-${resource}" data-bulk-select-all="${resource}"> ${resource==='products'?'Select all on this page':'Select all'}</label><span><strong id="bulk-count-${resource}">0</strong> selected</span><select data-bulk-target="${resource}"><option value="">Bulk action...</option>${statuses.map(value=>`<option value="${value}">${escapeText(resource==='products'&&value==='UNPUBLISH'?'Unpublish selected':resource==='products'&&value==='REMOVE'?'Remove selected (archive)':value==='SET_COMMISSION'?'Set commission':value==='SET_GST'?'Set GST / HSN':value.replaceAll('_',' '))}</option>`).join('')}${resource==='products'?Object.entries(BULK_PRODUCT_FEATURE_ACTIONS).map(([value,setting])=>`<option value="${value}">${escapeText(setting.label)}</option>`).join(''):''}</select><button data-action="bulk-transition" data-resource="${resource}">Apply once</button></div>`;}
 function syncBulkSelectionUi(resource){const boxes=[...byId('content').querySelectorAll(`[data-bulk-select="${resource}"]`)];const selected=boxes.filter(box=>box.checked).length;const count=byId(`bulk-count-${resource}`);if(count)count.textContent=String(selected);const selectAll=byId(`bulk-select-all-${resource}`);if(selectAll){selectAll.checked=boxes.length>0&&selected===boxes.length;selectAll.indeterminate=selected>0&&selected<boxes.length;selectAll.disabled=boxes.length===0;}}
 function addBulkControls(resource,statuses,selector){for(const key of [...bulkSelection])if(key.startsWith(`${resource}:`))bulkSelection.delete(key);const root=byId('content');root.querySelector('h2')?.insertAdjacentHTML('afterend',bulkToolbar(resource,statuses));const seen=new Set();root.querySelectorAll(selector).forEach(container=>{const id=resource==='orders'?container.querySelector('h3')?.textContent:container.querySelector('[data-id]')?.dataset.id;if(!id||seen.has(id))return;seen.add(id);container.insertAdjacentHTML('afterbegin',`<label class="bulk-select"><input type="checkbox" data-bulk-select="${resource}" value="${escapeText(id)}"> Select</label>`);});syncBulkSelectionUi(resource);}
+async function bulkSetProductCommission(ids){
+  const items=ids.map(id=>currentShopProducts.find(product=>product.id===id));
+  if(items.some(item=>!item))throw new Error('Selected products changed. Refresh and select them again.');
+  const values=await formDialog(`Set commission for ${items.length} selected product(s)`,[
+    {name:'mode',label:'Commission mode',type:'select',required:true,value:'custom',
+      options:[{value:'custom',label:'Custom rate for selected products'},{value:'default',label:'Reset selected products to default (5%)'}],
+      help:`Applies only to these ${items.length} selected products. Every customer price must remain within its recorded MRP.`},
+    {name:'rate',label:'Custom commission (%)',type:'number',required:true,value:'5.00',min:0,max:100,step:'0.01',
+      help:'Enter 0 to 100, with up to two decimal places. Ignored when resetting to default.'},
+  ],'Apply commission to selection');
+  if(!values)return;
+  if(!['custom','default'].includes(values.mode))throw new Error('Choose a valid commission mode.');
+  const entered=String(values.rate).trim();
+  if(values.mode==='custom'&&!/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/.test(entered))
+    throw new Error('Enter a rate between 0% and 100% with at most two decimal places.');
+  const override=values.mode==='default'?null:Math.round(Number(entered)*100);
+  const basis=override??500;
+  const overMrp=items.filter(item=>(
+    item.pricePaise+Math.floor((item.pricePaise*basis+5000)/10000)>item.originalPricePaise
+  ));
+  if(overMrp.length)throw new Error(`This commission would exceed the recorded MRP for ${overMrp.length} selected product(s), including ${overMrp.slice(0,2).map(item=>item.name).join(', ')}. Nothing was changed. Lower the rate.`);
+  const result=await api('/api/admin/shop-products/bulk-commission',{
+    method:'PATCH',body:JSON.stringify({ids,commissionBasisPoints:override}),
+  });
+  for(const id of ids)bulkSelection.delete(`products:${id}`);
+  status(`Bulk commission saved: ${result.updatedCount} of ${result.selectedCount} selected product(s) changed to ${(basis/100).toFixed(2)}% (${override===null?'default':'custom'}).${result.unchangedCount?' '+result.unchangedCount+' already matched.':''}`);
+}
 async function bulkTransition(resource){
   const ids=[...bulkSelection].filter(value=>value.startsWith(`${resource}:`)).map(value=>value.slice(resource.length+1));
   const target=document.querySelector(`[data-bulk-target="${resource}"]`)?.value;
   if(!ids.length)throw new Error('Select one or more records first.');if(!target)throw new Error('Choose a bulk action.');
-  if(resource==='orders'&&target==='cancelled'){
-    const paidOnline=ids.map(id=>currentOrders.find(order=>order.id===id)).filter(isPaidOnlineOrder);
-    if(paidOnline.length)throw new Error('Paid online orders must be refunded and cancelled individually so each real Razorpay refund is explicitly confirmed.');
+     if(resource==='products'&&(target==='UNPUBLISH'||target==='REMOVE')){
+    if(ids.length>100)throw new Error('Select at most 100 products per operation.');
+    const products=ids.map(id=>currentShopProducts.find(item=>item.id===id));
+    if(products.some(item=>!item))throw new Error('Selected products changed. Refresh and select again.');
+    if(target==='UNPUBLISH'&&products.some(item=>item.status!=='PUBLISHED'))
+      throw new Error('Select published products only for bulk unpublish.');
+    const expected=target+' '+ids.length;
+    const values=await formDialog((target==='REMOVE'?'Archive ':'Unpublish ')+ids.length+' products',[
+      {name:'confirmation',label:(target==='REMOVE'?'Remove products from the admin and customer catalogue while preserving their records. ':'Hide products from customers while keeping them editable. ')+'Type '+expected,required:true}
+    ],target==='REMOVE'?'Archive products':'Unpublish products');
+    if(!values)return false;
+    if(values.confirmation!==expected)throw new Error('Confirmation did not match. Nothing changed.');
+    const result=await api('/api/admin/shop-products/manage',{
+      method:'PATCH',body:JSON.stringify({ids,action:target})
+    });
+    ids.forEach(id=>bulkSelection.delete('products:'+id));
+    status(result.count+' product(s) '+(target==='REMOVE'?'archived and removed from view.':'unpublished.'));
+    return true;
+  }
+  if(resource==='products'&&target==='SET_GST'){
+    if(ids.length>100)throw new Error('Select at most 100 products per GST update.');
+    await setGstForProducts(ids);
+    return;
+  }
+  if(resource==='products'&&target==='SET_COMMISSION'){
+     await bulkSetProductCommission(ids);
+     return;
+   }
+  if(resource==='products'&&Object.prototype.hasOwnProperty.call(BULK_PRODUCT_FEATURE_ACTIONS,target)){
+    if(ids.length>100)throw new Error('Select no more than 100 products at a time.');
+    const setting=BULK_PRODUCT_FEATURE_ACTIONS[target];
+    const confirmation=await formDialog(`${setting.label} for ${ids.length} selected product(s)`,[
+      {name:'confirmation',label:`Confirm ${setting.label.toLowerCase()} for all ${ids.length} selected product(s)`,type:'select',required:true,value:'',options:[
+        {value:'',label:'Choose confirmation'},{value:'confirm',label:'Yes, apply this setting to the selected products'}
+      ],help:'Other product settings, commission, MRP and inventory will not change. Exchange and Try at Home require at least two active sizes of the same colour.'}
+    ],'Apply to selected products');
+    if(!confirmation||confirmation.confirmation!=='confirm')return false;
+    const result=await api('/api/admin/shop-products/bulk-features',{method:'PATCH',body:JSON.stringify({ids,feature:setting.feature,enabled:setting.enabled})});
+    ids.forEach(id=>bulkSelection.delete(`products:${id}`));
+    status(`${setting.label}: ${result.changed} of ${result.updated} product(s) changed; ${result.unchanged} already had that setting.`);
+    return;
+  }
+if(resource==='orders'&&target==='cancelled'){
+    const refundRequired=ids.map(id=>currentOrders.find(order=>order.id===id)).filter(order=>isPaidOnlineOrder(order)||isRefundableCodAdvance(order));
+    if(refundRequired.length)throw new Error('Captured payments must be refunded and cancelled individually so each real Razorpay refund is explicitly confirmed.');
   }
   let reason=null;if(target==='cancelled')reason=await cancellationReasonFor();else if(target==='REJECTED'||target==='SUSPENDED')reason=await reasonFor(`Enter the ${target.toLowerCase()} reason`);if((target==='cancelled'||target==='REJECTED'||target==='SUSPENDED')&&!reason)return;
   const route={orders:id=>`/api/admin/orders/${encodeURIComponent(id)}/status`,vendors:id=>`/api/admin/vendors/${encodeURIComponent(id)}`,products:id=>`/api/admin/shop-products/${encodeURIComponent(id)}`,requests:id=>`/api/admin/shop-product-requests/${encodeURIComponent(id)}`,customers:id=>`/api/admin/customers/${encodeURIComponent(id)}`,inventory:id=>`/api/admin/inventory/${encodeURIComponent(id)}`}[resource];
@@ -620,11 +1044,206 @@ function renderDeliveryZone(configuration){
   byId('content').innerHTML=`<section class="panel delivery-zone-panel"><h2>Delivery Zones</h2>${warning}<div class="facts"><div class="fact"><small>Enforcement mode</small><strong>${mode==='polygon'?'Polygon':'Pincode only'}</strong></div><div class="fact"><small>Zone name</small><strong>${escapeText(properties.name||'No saved boundary')}</strong></div><div class="fact"><small>Zone ID</small><strong>${escapeText(properties.id||'—')}</strong></div><div class="fact"><small>Active state</small><strong>${feature?'Saved draft':'No boundary'}</strong></div><div class="fact"><small>Boundary points</small><strong>${points}</strong></div></div><div class="delivery-zone-editor"><label>Zone ID<input id="delivery-zone-id" maxlength="80" value="${escapeText(properties.id||'neemuch-delivery-zone')}"><small class="field-help">Lowercase identifier for this boundary. It is shown only to private administration.</small></label><label>Zone name<input id="delivery-zone-name" maxlength="100" value="${escapeText(properties.name||'Neemuch delivery zone')}"></label><label class="delivery-zone-boundary">Boundary coordinates<textarea id="delivery-zone-boundary" rows="9" placeholder="24.123456, 74.123456">${escapeText(deliveryZoneBoundaryText(deliveryZoneConfiguration))}</textarea><small class="field-help">One point per line in latitude, longitude order. At least three distinct points are required. The app closes the GeoJSON ring automatically when saving.</small></label></div><div class="actions"><button data-action="save-delivery-zone-draft">Save Boundary Draft</button><button class="success" data-action="activate-delivery-zone"${feature?'':' disabled'}>Activate Polygon Delivery</button><button class="secondary" data-action="use-pincode-only">Use Pincode Only</button></div></section>`;
 }
 
+async function downloadGstReviewCsv() {
+  const response=await fetch('/api/admin/tax-classifications/review.csv',{
+    credentials:'include',headers:{'Accept':'text/csv'}
+  });
+  if(!response.ok)throw new Error('Unable to download the private GST review sheet.');
+  const url=URL.createObjectURL(await response.blob());
+  const link=document.createElement('a');
+  link.href=url;link.download='Vibe4You_GST_CA_Review.csv';
+  document.body.appendChild(link);
+  try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+}
+async function uploadVerifiedGstCsv() {
+  const picker=document.createElement('input');
+  picker.type='file';picker.accept='.csv,text/csv';
+  picker.style.display='none';
+  document.body.appendChild(picker);
+  picker.addEventListener('change',async()=>{
+    try {
+      const file=picker.files?.[0];if(!file)return;
+      if(file.size>1000000)throw new Error('GST approval CSV must be smaller than 1 MB.');
+      const csvText=await file.text();
+      const approval=await formDialog('Approve source-verified GST rates',[
+        {name:'confirmation',label:'Type APPROVE after verifying the uploaded rows and official evidence',required:true}
+      ],'Import verified GST rows');
+      if(!approval)return;
+      if(approval.confirmation!=='APPROVE')throw new Error('Type APPROVE to import verified GST classifications.');
+      const result=await api('/api/admin/tax-classifications/bulk',{
+        method:'POST',body:JSON.stringify({confirmation:'APPROVE VERIFIED GST RATES',csvText})
+      });
+      status('Approved '+result.approved+' verified GST product classifications. Checkout prices and invoice issuance are unchanged.');
+      await loadTab('shop-products');
+    }catch(cause){error(cause.message);}finally{picker.remove();}
+  },{once:true});
+  picker.click();
+}
+
+/* GST: set once in Shop Products, applied everywhere (checkout, receipts, invoices, month-end). */
+const GST_RATE_CHOICES=[
+  {value:'18',label:'18%'},{value:'5',label:'5%'},{value:'12',label:'12%'},{value:'28',label:'28%'},{value:'40',label:'40%'},
+  {value:'0',label:'0% (nil-rated, exempt or zero-rated)'},{value:'other',label:'Other rate (enter below)'}
+];
+const GST_USUAL_RATES=new Set(['0','0.25','1','1.5','3','5','12','18','28','40']);
+function gstReasonText(reason,order){
+  const [code,detail]=String(reason||'').split(':');
+  const product=detail&&order?.items?(order.items.find(item=>item.productId===detail)?.productName||detail):detail;
+  const map={
+    classification_missing:'No GST set for “'+product+'”. Set it in Shop Products.',
+    service_treatment_unverified:'The '+(detail==='try_at_home'?'try-at-home':'delivery')+' charge cannot be taxed until every product in the order has GST set.',
+    place_of_supply_unverified:'The delivery state could not be verified.',
+    order_total_does_not_reconcile:'The order figures do not reconcile to the amount paid.',
+    order_amounts_invalid:'The order amounts are not valid.',discount_cannot_be_allocated:'The discount could not be allocated.',
+    order_items_missing:'The order has no items.',order_date_invalid:'The order date is not valid.',
+    issued_invoice_integrity_error:'The issued invoice failed its integrity check.',
+    issued_invoice_inconsistent:'The issued invoice does not match the order total.',
+    invoice_ledger_unreadable:'The invoice ledger could not be read.',
+    gst_exceeds_order_total:'The GST is larger than the order total.',gst_view_failed:'GST could not be calculated.',
+    invalid_checkout_snapshot:'The tax snapshot saved at checkout is not valid.'
+  };
+  return map[code]||String(code);
+}
+function gstBadge(gst){
+  if(!gst)return '';
+  if(gst.status==='set'){
+    const type=gst.supplyType&&gst.supplyType!=='taxable'?' ('+escapeText(String(gst.supplyType).replaceAll('_','-'))+')':'';
+    return '<p class="gst-badge gst-set"><strong>GST '+escapeText(gst.gstRate)+'%</strong>'+type+' | HSN '+escapeText(gst.hsnCode||'not entered')+' <small>since '+escapeText(gst.effectiveFrom)+'</small></p>';
+  }
+  if(gst.status==='scheduled')return '<p class="gst-badge gst-scheduled"><strong>GST '+escapeText(gst.gstRate)+'% starts '+escapeText(gst.effectiveFrom)+'</strong> | not applied to orders yet</p>';
+  return '<p class="gst-badge gst-missing"><strong>GST not set</strong> | orders for this product show “GST Verification Required” until you set it.</p>';
+}
+function orderGstMarkup(order){
+  const gst=order.gst;
+  if(!gst||gst.status==='not_applicable')return '';
+  if(gst.status==='verified'){
+    const has=value=>value!==null&&value!==undefined&&value!=='';
+    const split=gst.taxType==='IGST'?(has(gst.igst)?'IGST Rs '+escapeText(gst.igst)+' | ':''):(has(gst.cgst)&&has(gst.sgst)?'CGST Rs '+escapeText(gst.cgst)+' + SGST Rs '+escapeText(gst.sgst)+' | ':'');
+    return '<div class="order-cancellation gst-verified"><strong>GST included in total: Rs '+escapeText(gst.gst)+'</strong><span>'+split+escapeText(gst.label)+'</span></div>';
+  }
+  const reasons=(gst.reasons||[]).map(reason=>escapeText(gstReasonText(reason,order))).join(' ');
+  return '<div class="order-cancellation gst-warning"><strong>GST Verification Required</strong><span>'+reasons+'</span>'+(gst.goodsGstVerified!=null?'<small>GST verified on the products: Rs '+escapeText(gst.goodsGstVerified)+'</small>':'')+'</div>';
+}
+async function setGstForProducts(ids){
+  const single=ids.length===1;
+  const current=single?currentShopProducts.find(product=>product.id===ids[0])?.gst:null;
+  const knownRate=current?.status==='set'&&GST_RATE_CHOICES.some(choice=>choice.value===current.gstRate);
+  const values=await formDialog(single?'Set GST / HSN':'Set GST / HSN for '+ids.length+' selected products',[
+    {name:'rate',label:'GST rate',type:'select',required:true,value:knownRate?current.gstRate:(current?.status==='set'?'other':'18'),options:GST_RATE_CHOICES,
+      help:'Prices already include GST. Saving changes a customer price only for a shop marked No GST with GST prices applied.'},
+    {name:'otherRate',label:'Other GST rate (%) - only if "Other rate" is chosen',type:'number',min:0,max:100,step:'0.01',
+      value:current?.status==='set'&&!knownRate?current.gstRate:''},
+    {name:'hsnCode',label:'HSN code',value:current?.hsnCode||'',help:'2 to 8 digits.'},
+    {name:'supplyType',label:'Supply type',type:'select',required:true,value:current?.supplyType||'taxable',options:[
+      {value:'taxable',label:'Taxable'},{value:'nil_rated',label:'Nil-rated (0%)'},{value:'exempt',label:'Exempt (0%)'},{value:'zero_rated',label:'Zero-rated (0%)'}]},
+    {name:'note',label:'Source or note (optional)',help:'For example a notification number or your CA’s advice. Your name and the time are recorded automatically.'},
+    {name:'effectiveFrom',label:'Applies to orders from (optional)',type:'date',help:'Leave empty: GST set for a product for the first time also applies to its past orders. Changing an existing rate starts today, so earlier orders keep the rate they were sold at.'}
+  ],single?'Save GST':'Save GST for '+ids.length+' products');
+  if(!values)return false;
+  const rate=String(values.rate==='other'?values.otherRate:values.rate).trim();
+  if(!/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/.test(rate))throw new Error('Enter a GST rate between 0 and 100 with at most two decimals.');
+  const hsn=String(values.hsnCode||'').trim();
+  if(hsn&&!/^[0-9]{2,8}$/.test(hsn))throw new Error('HSN must be 2 to 8 digits.');
+  const normalised=String(Number(rate));
+  if(Number(rate)===0&&values.supplyType==='taxable')throw new Error('For 0% choose Nil-rated, Exempt or Zero-rated as the supply type.');
+  if(Number(rate)>0&&values.supplyType!=='taxable')throw new Error('Nil-rated, exempt and zero-rated supplies must use 0%.');
+  if(!GST_USUAL_RATES.has(normalised)){
+    const sure=await formDialog('Unusual GST rate',[{name:'ok',label:normalised+'% is not a standard GST slab. Is it correct?',type:'select',required:true,value:'',
+      options:[{value:'',label:'Choose'},{value:'yes',label:'Yes, '+normalised+'% is correct'}]}],'Continue');
+    if(!sure||sure.ok!=='yes')return false;
+  }
+  const result=await api('/api/admin/tax-classifications/set',{method:'POST',body:JSON.stringify({
+    productIds:ids,gstRate:rate,hsnCode:hsn,supplyType:values.supplyType,
+    effectiveFrom:String(values.effectiveFrom||'').trim()||undefined,note:String(values.note||'').trim()||undefined
+  })});
+  ids.forEach(id=>bulkSelection.delete('products:'+id));
+  await loadTab('shop-products');
+  const past=result.appliesToPastOrders||0,today=result.startsToday||0;
+  status('GST saved for '+result.approved+' product'+(result.approved===1?'':'s')+': '+result.gstRate+'%'+(result.hsnCode?' (HSN '+result.hsnCode+')':'')+'. '
+    +(past?past+' product'+(past===1?'':'s')+' now '+(past===1?'applies':'apply')+' to past orders too. ':'')
+    +(today?today+' product'+(today===1?'':'s')+' changed rate: the new rate applies from '+(result.effectiveFrom==='mixed'?'the date shown per product':result.effectiveFrom)+'; earlier orders keep their old rate. ':'')
+    +'It applies to checkout, receipts, tax invoices and Month-end Bills automatically. Customer prices are unchanged, except for shops marked No GST with GST prices applied.');
+  return true;
+}
+
+async function downloadTaxInvoice(orderId) {
+  const path='/api/admin/orders/'+encodeURIComponent(orderId)+'/tax-invoice';
+  const response=await fetch(path,{method:'GET',credentials:'include',headers:{Accept:'application/pdf'}});
+  if(!response.ok){
+    const data=await response.json().catch(()=>({}));
+    throw new Error(data.error||'GST tax invoice is not yet issued.');
+  }
+  if(!(response.headers.get('Content-Type')||'').toLowerCase().startsWith('application/pdf')){
+    throw new Error('Invalid tax invoice download.');
+  }
+  const blobUrl=URL.createObjectURL(await response.blob());
+  const safeId=String(orderId).replace(/[^A-Za-z0-9_-]+/g,'-').slice(0,80)||'order';
+  const link=document.createElement('a');
+  link.href=blobUrl;
+  link.download='vibe4you-tax-invoice-'+safeId+'.pdf';
+  document.body.appendChild(link);
+  try {link.click();} finally {
+    link.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(blobUrl),30000);
+  }
+}
+
+async function downloadOrderReceipt(orderId) {
+  const path='/api/admin/orders/'+encodeURIComponent(orderId)+'/receipt';
+  const response=await fetch(path,{method:'GET',credentials:'include',headers:{Accept:'application/pdf'}});
+  if(!response.ok){
+    const payload=await response.json().catch(()=>({}));
+    throw new Error(payload.error||'Invoice download failed.');
+  }
+  if(!(response.headers.get('Content-Type')||'').toLowerCase().startsWith('application/pdf')){
+    throw new Error('The admin service did not return an invoice PDF.');
+  }
+  const blob=await response.blob();
+  const blobUrl=URL.createObjectURL(blob);
+  const safeId=String(orderId).replace(/[^A-Za-z0-9_-]+/g,'-').slice(0,80)||'order';
+  const link=document.createElement('a');
+  link.href=blobUrl;
+  link.download='vibe4you-receipt-'+safeId+'.pdf';
+  document.body.appendChild(link);
+  try { link.click(); } finally {
+    link.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(blobUrl),30000);
+  }
+}
+
 byId('content').addEventListener('click', async event => {
   const button=event.target.closest('[data-action]'); if(!button)return;
   button.disabled=true; error(''); status('');
   try {
     const action=button.dataset.action;
+    if(action==='customer-page'){customerPage=Math.max(1,Number(button.dataset.page)||1);await loadTab('customers');return;}
+    if(action==='shop-products-page'){
+      shopProductPagination.page=Math.max(1,Number(button.dataset.page)||1);
+      await loadTab('shop-products');return;
+    }
+    if(action==='approve-official-watch-rates'){
+      const response=await formDialog('Government GST schedule: conventional Casio watches',[
+        {name:'confirmation',label:'Type APPLY VERIFIED WATCH RATES to confirm 18% for listed Casio F-91W/A158WA watches',required:true}
+      ],'Approve documented watch rates');
+      if(!response)return;
+      if(response.confirmation!=='APPLY VERIFIED WATCH RATES')throw new Error('Confirmation text does not match.');
+      const result=await api('/api/admin/tax-classifications/apply-verified-watches',{
+        method:'POST',body:JSON.stringify({confirmation:response.confirmation})
+      });
+      status('Applied source-backed watch GST to '+result.approved+' products. Customer prices unchanged.');
+      await loadTab('shop-products');
+      return;
+    }
+    if(action==='download-gst-review'){await downloadGstReviewCsv();status('GST review CSV downloaded. Research suggestions use documented government rates.');return;}
+    if(action==='upload-gst-review'){await uploadVerifiedGstCsv();return;}
+    if(action==='download-order-receipt'){await downloadOrderReceipt(button.dataset.id);status('Payment receipt download started.');return;}
+    if(action==='set-gst-classification'){await setGstForProducts([button.dataset.id]);return;}
+    if(action==='issue-gst-invoice'){
+      const issued=await api('/api/admin/orders/'+encodeURIComponent(button.dataset.id)+'/tax-invoice',{method:'POST',body:'{}'});
+      status('Issued GST tax invoice '+issued.invoiceNumber+'. Prices remain GST-inclusive.');
+      return;
+    }
+    if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
     if(action==='clear-order-filters'){orderFilters={status:'all',payment:'all',fulfillment:'all'};renderOrdersView();return;}
     if(action==='create-owner') await createOwnerAccount();
     if(action==='save-delivery-zone-draft') await saveDeliveryZoneDraft();
@@ -633,29 +1252,89 @@ byId('content').addEventListener('click', async event => {
     if(action==='reset-customer-password') await resetCustomerPassword(button.dataset.id);
     if(action==='create-store') await createLocalStore();
     if(action==='edit-store') await editStore(button);
+    if(action==='shop-gst'){await editShopGst(button.dataset.id);return;}
+    if(action==='preview-shop-gst'){await showShopGstPreview(button.dataset.id);return;}
+    if(action==='cancel-shop-gst'){await loadTab('vendors');return;}
+    if(action==='apply-shop-gst'){
+      await api(`/api/admin/vendors/${encodeURIComponent(button.dataset.id)}/gst-apply`,{method:'PATCH',body:'{}'});
+      status('Checkout GST is now on for this shop.');await loadTab('vendors');return;
+    }
     if(action==='create-shop-product') await createStoreProduct();
     if(action==='bulk-shop-products') await bulkUploadStoreProducts();
     if(action==='download-product-template') downloadProductCsvTemplate();
+    if(action==='download-colour-product-template') downloadColourProductCsvTemplate();
     if(action==='edit-shop-product') await editStoreProduct(button);
+    if(action==='edit-product-commission') await editProductCommission(button);
+    if(action==='customer-request-update'){if(!await updateCustomerRequest(button.dataset.id))return;}
     if(action==='toggle-outside-delivery') await toggleOutsideNeemuchDelivery(button);
+    if(action==='add-story'){if(!await addProductStory())return;}
+    if(action==='remove-story'){if(!await removeProductStory(button.dataset.id))return;}
+    if(action==='add-offer'){if(!await publishOffer())return;}
+    if(action==='stop-offer'){await api(`/api/admin/offers/${encodeURIComponent(button.dataset.id)}/stop`,{method:'POST',body:'{}'});status('The offer was stopped. Customers stop seeing it within a minute.');}
     if(action==='outside-delivery-quote'){const request=(window.__outsideDeliveryRequests||[]).find(item=>item.id===button.dataset.id);if(!request)throw new Error('Delivery request not found.');if(!await quoteOutsideDelivery(request))return;}
     if(action==='outside-delivery-reject'){const request=(window.__outsideDeliveryRequests||[]).find(item=>item.id===button.dataset.id);if(!request)throw new Error('Delivery request not found.');if(!await rejectOutsideDelivery(request))return;}
-    if(action==='mark-cod-paid') { const collectionMethod=await codCollectionMethodFor(); if(!collectionMethod)return; await api(`/api/admin/orders/${encodeURIComponent(button.dataset.id)}/payment`,{method:'PATCH',body:JSON.stringify({collectionMethod})}); status('COD payment marked paid after collection. Order confirmation remains separate.'); }
+    if(action==='outside-delivery-external-payment'){const request=(window.__outsideDeliveryRequests||[]).find(item=>item.id===button.dataset.id);if(!request)throw new Error('Delivery request not found.');if(!await confirmOutsideDeliveryPayment(request))return;}
+    if(action==='outside-delivery-linked-order'){byId('search').value=button.dataset.id;byId('tabs').querySelector('[data-tab="orders"]').click();return;}
+    if(action==='outside-delivery-followup'){outsideFollowupOnly=!outsideFollowupOnly;outsideDeliveryPage=1;renderOutsideDeliveryRequests(window.__outsideDeliveryRequests||[]);return;}
+    if(action==='outside-delivery-page'){outsideDeliveryPage=Number(button.dataset.page);renderOutsideDeliveryRequests(window.__outsideDeliveryRequests||[]);return;}
+    if(action==='create-manual-order'){if(!await createManualOrder())return;}
+    if(action==='link-manual-order'||action==='unlink-manual-order'){const order=currentOrders.find(item=>item.id===button.dataset.id);if(!order)throw new Error('Order not found.');if(!await linkManualOrderAccount(order,action==='unlink-manual-order'))return;}
+    if(action==='manual-order-payment'){const order=currentOrders.find(item=>item.id===button.dataset.id);if(!order)throw new Error('Order not found.');if(!await confirmExistingOrderPayment(order))return;}
+    if(action==='mark-cod-paid') { const collectionMethod=await codCollectionMethodFor(); if(!collectionMethod)return; await api(`/api/admin/orders/${encodeURIComponent(button.dataset.id)}/payment`,{method:'PATCH',body:JSON.stringify({collectionMethod})}); status('COD balance marked paid after collection. Order confirmation remains separate.'); }
     if(action==='mark-try-home-late-fee-paid') { const collectionMethod=await lateFeeCollectionMethodFor(); if(!collectionMethod)return; await api(`/api/admin/orders/${encodeURIComponent(button.dataset.id)}/try-at-home-late-fee`,{method:'PATCH',body:JSON.stringify({collectionMethod})}); status('Try at Home late fee marked paid after collection.'); }
     if(action==='mark-cancellation-fee-paid') { const collectionMethod=await feeCollectionMethodFor('Collect cancellation fee'); if(!collectionMethod)return; await api(`/api/admin/orders/${encodeURIComponent(button.dataset.id)}/cancellation-fee`,{method:'PATCH',body:JSON.stringify({collectionMethod})}); status('Cancellation fee marked paid after collection.'); }
     if(action==='mark-exchange-fee-paid') { const collectionMethod=await feeCollectionMethodFor('Collect exchange fee'); if(!collectionMethod)return; await api(`/api/admin/orders/${encodeURIComponent(button.dataset.orderId)}/exchanges/${encodeURIComponent(button.dataset.id)}/fee`,{method:'PATCH',body:JSON.stringify({collectionMethod})}); status('Exchange fee marked paid after collection.'); }
     if(action==='exchange-status') { await api(`/api/admin/orders/${encodeURIComponent(button.dataset.orderId)}/exchanges/${encodeURIComponent(button.dataset.id)}/status`,{method:'PATCH',body:JSON.stringify({status:button.dataset.value})}); status(`Exchange ${button.dataset.value}.`); }
-    if(action==='bulk-transition') await bulkTransition(button.dataset.resource);
+    if(action==='bulk-transition'){const completed=await bulkTransition(button.dataset.resource);if(completed===false)return;}
+    if(action==='cashfree-refund'||action==='cashfree-refund-check'||action==='cashfree-payment-check'){if(!await cashfreeRefundAction(action,button))return;}
+    if(action==='external-refund-cancel'){const order=currentOrders.find(item=>item.id===button.dataset.id);if(!order)throw new Error('Order details are no longer available. Refresh and try again.');if(!await recordExternalRefund(order))return;}
+    if(action==='edit-order-address'){if(!await editOrderAddress(button.dataset.id))return;}
+    if(action==='cancel-replace-order'){if(!await cancelAndReplaceOrder(button.dataset.id))return;}
+    if(action==='keep-order'){if(!await keepOrderAfterCancellationRequest(button.dataset.id,button.dataset.requested||''))return;}
     if(action==='refund-cancel') {
       const order=currentOrders.find(item=>item.id===button.dataset.id);if(!order)throw new Error('Order details are no longer available. Refresh and try again.');
       const reason=await refundCancellationReasonFor(order);if(!reason)return;
       const result=await api(`/api/admin/orders/${encodeURIComponent(order.id)}/refund-cancel`,{method:'PATCH',body:JSON.stringify({reason})});
       status(result.pending?'Full refund submitted to Razorpay. Fulfillment is on hold until the signed refund confirmation arrives.':'Payment is already refunded; cancellation reconciliation is ready.');
     }
+    if(action==='save-tracking-id') {
+      const order=currentOrders.find(item=>item.id===button.dataset.id);
+      if(!order)throw new Error('Order details are no longer available. Refresh the page.');
+      const values=await formDialog(order.trackingId?'Edit courier tracking ID':'Add courier tracking ID',[
+        {name:'trackingId',label:'Tracking ID / AWB number',required:true,maxLength:80,
+         value:String(order.trackingId||''),
+         help:'Enter the DTDC tracking (AWB) number. Saving shows it to this customer on Track Order with a "Track on DTDC" link.'}
+      ],'Save tracking ID');
+      if(!values)return;
+      const trackingId=String(values.trackingId||'').trim();
+      if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{3,79}$/.test(trackingId))
+        throw new Error('Tracking ID must be 4-80 characters (letters, numbers, -, _, . or /).');
+      await api('/api/admin/orders/'+encodeURIComponent(order.id)+'/tracking',{
+        method:'PATCH',body:JSON.stringify({trackingId})
+      });
+      status('Tracking ID saved. The customer now sees it on Track Order with a Track on DTDC link.');
+    }
     if(action==='order-status') { const nextStatus=button.dataset.value; let reason=null; if(nextStatus==='cancelled'){reason=await cancellationReasonFor();if(!reason)return;} await api(`/api/admin/orders/${encodeURIComponent(button.dataset.id)}/status`,{method:'PATCH',body:JSON.stringify({status:nextStatus,reason})}); status(nextStatus==='cancelled'?'Order cancelled and the reason is visible to the customer.':'Order status updated.'); }
     if(action==='vendor') { const nextStatus=button.dataset.value; let reason=null; if(['REJECTED','SUSPENDED'].includes(nextStatus)){reason=await reasonFor(`Enter the ${nextStatus.toLowerCase()} reason`);if(!reason)return;} await api(`/api/admin/vendors/${encodeURIComponent(button.dataset.id)}`,{method:'PATCH',body:JSON.stringify({status:nextStatus,reason})}); status('Shop application status updated.'); }
+    if(action==='remove-shop-product'){
+      const values=await formDialog('Archive '+(button.dataset.name||'this product'),[
+        {name:'confirmation',label:'Remove product from both catalogues and keep its history. Type REMOVE',required:true}
+      ],'Archive product');
+      if(!values)return;
+      if(values.confirmation!=='REMOVE')throw new Error('Confirmation did not match. Product unchanged.');
+      await api('/api/admin/shop-products/manage',{
+        method:'PATCH',body:JSON.stringify({ids:[button.dataset.id],action:'REMOVE'})
+      });
+      status('Product archived and removed from the catalogue.');
+    }
     if(action==='shop-product') { const nextStatus=button.dataset.value; let reason=null; if(nextStatus==='REJECTED'){reason=await reasonFor('Enter the product rejection reason');if(!reason)return;} await api(`/api/admin/shop-products/${encodeURIComponent(button.dataset.id)}`,{method:'PATCH',body:JSON.stringify({status:nextStatus,reason})}); status('Shop product status updated.'); }
     if(action==='shop-product-request') { const nextStatus=button.dataset.value; let reason=null; if(nextStatus==='REJECTED'){reason=await reasonFor('Enter the product-request rejection reason');if(!reason)return;} await api(`/api/admin/shop-product-requests/${encodeURIComponent(button.dataset.id)}`,{method:'PATCH',body:JSON.stringify({status:nextStatus,reason})}); status('Product request status updated.'); }
+    if(action==='product-review') {
+      const nextStatus=button.dataset.value;
+      await api("/api/admin/product-reviews/"+encodeURIComponent(button.dataset.id),
+        {method:'PATCH',body:JSON.stringify({status:nextStatus})});
+      status("Product review "+nextStatus+".");
+    }
     if(action==='store-review') { const nextStatus=button.dataset.value; await api(`/api/admin/store-reviews/${encodeURIComponent(button.dataset.id)}`,{method:'PATCH',body:JSON.stringify({status:nextStatus})}); status(`Store review ${nextStatus}.`); }
     if(action==='inventory') { const delta=await inventoryAdjustment(); if(delta===null)return; await api(`/api/admin/inventory/${encodeURIComponent(button.dataset.id)}`,{method:'PATCH',body:JSON.stringify({delta})}); status('Inventory adjustment saved.'); }
     if(action==='customer') await api(`/api/admin/customers/${encodeURIComponent(button.dataset.id)}`,{method:'PATCH',body:JSON.stringify({active:button.dataset.value==='true'})});
@@ -663,25 +1342,70 @@ byId('content').addEventListener('click', async event => {
   } catch(cause){error(cause.message);} finally{button.disabled=false;}
 });
 
+const CUSTOMER_REQUEST_STATUS = {requested:'New',sourcing:'Arranging',available:'Available',unavailable:'Not available',closed:'Closed',cancelled:'Cancelled by customer'};
+function renderCustomerRequests(items){
+  const all=Array.isArray(items)?items:[];window.__customerRequests=all;const f=adminFilters['customer-requests'];
+  const filtered=all.filter(item=>matchesAdminSearch(item,['id','productName','details','name','phone','status'])&&(f.status==='all'||item.status===f.status));
+  const visible=filtered.slice(0,100);
+  const when=value=>{const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'';};
+  const safeLink=value=>/^https?:\/\//i.test(value||'')?`<p><a href="${escapeText(value)}" target="_blank" rel="noopener noreferrer nofollow">Open the customer's link</a><br><small class="muted">${escapeText(value)}</small></p>`:'';
+  const lines=value=>escapeText(value).replace(/\n/g,'<br>'); // the admin page blocks inline styles
+  const cards=visible.map(item=>`<article class="card"><h3>${escapeText(item.productName)}</h3><small>${escapeText(item.id)} · ${escapeText(when(item.createdAt))}</small><p><strong>${escapeText(CUSTOMER_REQUEST_STATUS[item.status]||item.status)}</strong></p><p>${escapeText(item.name)} · <a href="tel:+91${escapeText(item.phone)}">${escapeText(item.phone)}</a></p><p>Quantity: ${escapeText(item.quantity)}</p>${item.details?`<p>${lines(item.details)}</p>`:''}${safeLink(item.link)}${item.reply?`<p class="muted"><strong>Reply shown to customer:</strong> ${lines(item.reply)}</p>`:''}${item.status==='cancelled'?'':`<div class="actions"><button data-action="customer-request-update" data-id="${escapeText(item.id)}">Update status / reply</button></div>`}</article>`).join('');
+  const controls=[adminSelect('Status','status',all.map(item=>item.status),f.status)];
+  const waiting=all.filter(item=>item.status==='requested').length;
+  byId('content').innerHTML=`<h2>Customer product requests</h2><p class="muted">Customers ask here for products that are not on the website. Nothing is charged or reserved. ${waiting} new.</p>${adminFilterBar('Customer request filters',controls,filtered.length,all.length)}${filtered.length>visible.length?`<p class="muted">Showing the newest ${visible.length}. Use search or the status filter to find older ones.</p>`:''}<div class="grid">${cards||'<p>No customer requests match the current search and filters.</p>'}</div>`;
+}
+async function updateCustomerRequest(id){
+  const item=(window.__customerRequests||[]).find(row=>row.id===id);if(!item)throw new Error('Request not found. Reload the tab.');
+  const values=await formDialog('Update customer request',[
+    {name:'status',label:'Status',type:'select',required:true,value:item.status,options:['requested','sourcing','available','unavailable','closed'].map(value=>({value,label:CUSTOMER_REQUEST_STATUS[value]}))},
+    {name:'reply',label:'Reply shown to the customer (optional)',type:'textarea',value:item.reply||'',maxLength:500,help:'The customer sees this on the website. No message is sent automatically: call or WhatsApp them if it is urgent.'},
+  ],'Save');
+  if(!values)return false;
+  try{await api(`/api/admin/customer-product-requests/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify({status:values.status,reply:String(values.reply||''),previousUpdatedAt:item.updatedAt})});}
+  catch(cause){await loadTab(activeTab);throw cause;}
+  status('Customer request updated.');return true;
+}
+
 async function loadTab(tab) {
   error(''); byId('content').innerHTML='<p>Loading…</p>';
   try {
     const query=encodeURIComponent(byId('search').value.trim());
-    const searchLabels={orders:'orders, customers or products','outside-delivery':'requests, products, stores or destinations',vendors:'shops, owners or contact details','shop-products':'products, brands or shops','shop-product-requests':'products, shops or requests',inventory:'products, variants or sizes','store-reviews':'stores, customers or review text',customers:'customers, email or mobile','payment-alerts':'alerts, orders or payment references',audit:'audit actions, targets or results'};
+    const searchLabels={orders:'orders, customers or products','outside-delivery':'requests, products, stores or destinations',vendors:'shops, owners or contact details','shop-products':'products, brands or shops','shop-product-requests':'products, shops or requests',inventory:'products, variants or sizes','product-reviews':'products, customers or review text','store-reviews':'stores, customers or review text',customers:'customers, email or mobile','customer-requests':'products, customers or mobile','payment-alerts':'alerts, orders or payment references',audit:'audit actions, targets or results'};
     if(searchLabels[tab])byId('search').placeholder=`Search ${searchLabels[tab]}`;
-    byId('search-form').hidden=!['orders','outside-delivery','vendors','shop-products','shop-product-requests','inventory','store-reviews','customers','payment-alerts','audit'].includes(tab);
-    if(tab==='orders'){renderOrders((await api(`/api/admin/orders?q=${query}`)).orders);return;}
-    if(tab==='outside-delivery'){renderOutsideDeliveryRequests((await api('/api/admin/outside-delivery-requests')).requests);return;}
+    byId('search-form').hidden=!['orders','outside-delivery','vendors','shop-products','shop-product-requests','inventory','product-reviews','store-reviews','customers','customer-requests','payment-alerts','audit'].includes(tab);
+    if(tab==='orders'){const [orders,invoiceSetup,external]=await Promise.all([api(`/api/admin/orders?q=${query}`),api('/api/admin/invoicing/status'),api(`/api/admin/external-payments?month=${encodeURIComponent(externalPaymentMonth)}`)]);gstInvoiceReady=invoiceSetup.enabled===true;currentExternalPaymentReport=external.report;renderOrders(orders.orders);return;}
+    if(tab==='outside-delivery'){const outside=await api('/api/admin/outside-delivery-requests');deliveryTeam=Array.isArray(outside.team)?outside.team:null;renderOutsideDeliveryRequests(outside.requests);return;}
+    if(tab==='customer-requests'){renderCustomerRequests((await api('/api/admin/customer-product-requests')).requests);return;}
     if(tab==='vendors'){renderVendors((await api('/api/admin/vendors')).applications);addBulkControls('vendors',['UNDER_REVIEW','APPROVED','REJECTED','ACTIVE','SUSPENDED'],'.card');return;}
     if(tab==='shop-products'){
-      const [productResult,vendorResult]=await Promise.all([api('/api/admin/shop-products'),api('/api/admin/vendors')]);
+      const params=new URLSearchParams({
+        page:String(shopProductPagination.page),pageSize:String(shopProductPagination.pageSize),
+        q:byId('search').value.trim(),shop:shopProductFilter,
+        status:adminFilters['shop-products'].status,category:adminFilters['shop-products'].category,
+      });
+      const [productResult,vendorResult]=await Promise.all([
+        api('/api/admin/shop-products?'+params.toString()),api('/api/admin/vendors')
+      ]);
+      shopProductPagination=productResult.pagination;
       currentShopProducts=productResult.products; shopProductStores=vendorResult.applications;
-      renderShopProducts(currentShopProducts,shopProductStores);addBulkControls('products',['UNDER_REVIEW','APPROVED','REJECTED','PUBLISHED'],'.card');return;
+      renderShopProducts(currentShopProducts,shopProductStores);
+      const gstCoverage=await api('/api/admin/tax-classifications/coverage');
+      const info=document.createElement('p');info.className='muted';
+      info.textContent='GST classification: '+gstCoverage.approved+' approved of '+gstCoverage.published+' published; '+gstCoverage.pending+' pending. Source research: '+(gstCoverage.sourceBackedWatchMatches||0)+' watch matches, '+(gstCoverage.priceSensitiveRateSuggestions||0)+' price-dependent proposals, '+(gstCoverage.needsFurtherClassification||0)+' require more details. Customer prices unchanged.';
+      byId('content').insertBefore(info,byId('content').firstChild?.nextSibling||null);
+      addBulkControls('products',['UNDER_REVIEW','APPROVED','REJECTED','PUBLISHED','UNPUBLISH','REMOVE','SET_COMMISSION','SET_GST'],'.card');return;
     }
+    if(tab==='stories'){renderStories(await api('/api/admin/product-stories'));return;}
+    if(tab==='offers'){renderOffers(await api('/api/admin/offers'));return;}
     if(tab==='shop-product-requests'){renderShopProductRequests((await api('/api/admin/shop-product-requests')).requests);addBulkControls('requests',['UNDER_REVIEW','APPROVED','REJECTED'],'.card');return;}
     if(tab==='inventory'){const snapshot=await api(`/api/admin/inventory?low=0&q=${query}`);inventoryShops=Array.isArray(snapshot.shops)?snapshot.shops:[];renderInventory(snapshot.inventory,inventoryShops);addBulkControls('inventory',['1','5','-1','-5'],'tbody tr');return;}
+    if(tab==='product-reviews'){renderProductReviews((await api('/api/admin/product-reviews')).reviews);return;}
     if(tab==='store-reviews'){renderStoreReviews((await api('/api/admin/store-reviews')).reviews);return;}
-    if(tab==='customers'){renderCustomers((await api(`/api/admin/customers?q=${query}`)).customers);addBulkControls('customers',['enable','disable'],'tbody tr');return;}
+    if(tab==='budget'){await renderPartnerBudget();return;}
+    if(tab==='month-end'){await renderMonthEnd();return;}
+    if(tab==='billing-audit'){renderBillingAudit((await api(`/api/admin/billing-audit?month=${encodeURIComponent(billingMonth)}`)).report);return;}
+    if(tab==='customers'){const result=await api(`/api/admin/customers?q=${query}&page=${customerPage}&page_size=${customerPageSize}&status=${encodeURIComponent(adminFilters.customers.status)}`);customerPage=result.pagination.page;renderCustomers(result.customers,result.pagination);addBulkControls('customers',['enable','disable'],'tbody tr');return;}
     if(tab==='payment-alerts') return renderPaymentAlerts((await api('/api/admin/payment-alerts')).alerts);
     if(tab==='delivery-zone') return renderDeliveryZone((await api('/api/admin/delivery-zone')).configuration);
     if(tab==='system') return renderSystem((await api('/api/admin/system')).system);
@@ -691,10 +1415,12 @@ async function loadTab(tab) {
 
 function orderActionLabel(value){return ({placed:'Confirm Stock',confirmed:'Confirm Order',preparing:'Mark Preparing',packed:'Mark Packed',out_for_delivery:'Out for Delivery',delivered:'Mark Delivered',cancelled:'Cancel Order'})[value]||value.replaceAll('_',' ');}
 function isPaidOnlineOrder(order){return ['upi','card'].includes(String(order?.paymentMethod||'').toLowerCase())&&order?.paymentStatus==='paid';}
+function isRefundableCodAdvance(order){return order?.paymentMethod==='cod'&&order?.codAdvancePaid===true&&!['packed','out_for_delivery'].includes(order?.status)&&order?.paymentStatus!=='refunded';}
 function activeRefundRequest(order){return ['submitting','submitted','processing','uncertain'].includes(String(order?.refundRequest?.status||''));}
 function orderActions(order){
   const transitions={payment_pending:['cancelled'],payment_review_required:['placed','cancelled'],placed:['confirmed','cancelled'],confirmed:['preparing','packed','cancelled'],preparing:['out_for_delivery','cancelled'],packed:['out_for_delivery','cancelled'],out_for_delivery:['delivered','cancelled']};
   const actions=transitions[order.status]||[];
+  if(order.externalPayment)return order.cancellationRequest?.status==='requested'||order.paymentStatus==='refunded'?[]:actions.filter(status=>status!=='cancelled');
   if(order.cancellationRequest?.status==='requested')return actions.filter(status=>status==='cancelled');
   if(['submitting','submitted','processing','uncertain','failed'].includes(String(order.refundRequest?.status||'')))return actions.filter(status=>status==='cancelled');
   if(order.status==='payment_pending'&&order.paymentStatus!=='refunded') return [];
@@ -703,10 +1429,10 @@ function orderActions(order){
     : actions;
 }
 function orderActionButton(order,next){
-  if(next==='cancelled'&&isPaidOnlineOrder(order)){
+  if(next==='cancelled'&&(isPaidOnlineOrder(order)||isRefundableCodAdvance(order))){
     const refund=order.refundRequest||{};
-    const amount=Number(order.grandTotal||0);
-    const amountText=Number.isFinite(amount)?amount.toFixed(0):String(order.grandTotal||'');
+    const amount=Number(isRefundableCodAdvance(order)?order.codAdvanceAmount:order.grandTotal||0);
+    const amountText=Number.isFinite(amount)?amount.toFixed(0):String(isRefundableCodAdvance(order)?order.codAdvanceAmount:order.grandTotal||'');
     if(refund.status==='uncertain')return '<button class="secondary" disabled>Refund needs Razorpay review</button>';
     if(['submitting','submitted','processing'].includes(refund.status))return '<button class="secondary" disabled>Refund pending</button>';
     const retry=refund.status==='failed';
@@ -729,7 +1455,46 @@ function orderItemMarkup(item){
   const variant=[item.size?`Size ${item.size}`:'',item.colourName||item.colour?`Color ${item.colourName||item.colour}`:''].filter(Boolean).join(' · ');
   return `<div class="order-item"><div><small>Store</small><strong>${escapeText(store)}</strong></div><div><small>Product</small><strong>${escapeText(product)}</strong><span>${escapeText(variant||'Variant not recorded')}</span></div><div><small>Quantity</small><strong>${escapeText(item.quantity||0)}</strong></div><div><small>Line total</small><strong>₹${escapeText(item.lineTotal??'-')}</strong></div></div>`;
 }
-function cancellationRequestMarkup(order){const request=order.cancellationRequest;if(!request)return '';const fee=Number(request.feeDue||0);return `<div class="order-cancellation"><strong>Customer cancellation requested</strong><span>Status: ${escapeText(request.status)} | Fee: Rs ${escapeText(fee)} (${request.feePaid===true?'paid':'due'})</span>${fee>0&&request.feePaid!==true&&request.status==='requested'?`<div class="actions"><button class="success" data-action="mark-cancellation-fee-paid" data-id="${escapeText(order.id)}">Collect Rs ${escapeText(fee)} fee</button></div>`:''}</div>`;}
+const KEEP_ORDER_REASONS={customer_withdrew:'Customer withdrew (cancelled by mistake)',rejected_by_admin:'Reject cancellation'};
+function canKeepOrder(order){
+  return order.cancellationRequest?.status==='requested'&&!['cancelled','delivered'].includes(order.status)&&!order.replacedBy&&!order.refundRequest&&!order.externalRefund
+    &&!['refunded','refund_pending','partially_refunded'].includes(order.paymentStatus);
+}
+function collectedFeeReminder(order){
+  const entry=[...(Array.isArray(order.changeHistory)?order.changeHistory:[])].reverse().find(change=>{
+    const closed=change.closedCancellationRequest||change.withdrawnCancellationRequest;
+    return closed&&Number(closed.feeDue||0)>0&&closed.feePaid===true;
+  });
+  if(!entry)return '';
+  const closed=entry.closedCancellationRequest||entry.withdrawnCancellationRequest;
+  const when=new Date(closed.feeCollectedAt||entry.at);
+  const date=Number.isNaN(when.getTime())?'':' on '+when.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'});
+  return `<p class="cancellation-fee-collected"><strong>${escapeText(`Rs ${closed.feeDue} cancellation fee was already collected${date} on an earlier request. Do not take it from the customer again; if you refund, press Collect fee only to record it.`)}</strong></p>`;
+}
+function closedCancellationMarkup(order){
+  const entry=[...(Array.isArray(order.changeHistory)?order.changeHistory:[])].reverse().find(change=>change.closedCancellationRequest||change.withdrawnCancellationRequest);
+  if(!entry)return '';
+  const closed=entry.closedCancellationRequest||entry.withdrawnCancellationRequest;
+  const when=new Date(entry.at);
+  const date=Number.isNaN(when.getTime())?String(entry.at||''):when.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'});
+  const reason=KEEP_ORDER_REASONS[closed.resolutionReason]||entry.reason||'';
+  const note=closed.resolutionNote?' · Note: '+closed.resolutionNote:'';
+  const fee=Number(closed.feeDue||0)>0&&closed.feePaid===true?` · Rs ${closed.feeDue} cancellation fee was collected`:'';
+  return `<p class="muted cancellation-closed">${escapeText(`Cancellation request ${closed.status==='rejected'?'rejected':'withdrawn'} by admin · ${date}${reason?' · '+reason:''}${note}${fee}`)}</p>`;
+}
+async function keepOrderAfterCancellationRequest(orderId,requestedAt){
+  const values=await formDialog(`Keep order ${orderId}`,[
+    {name:'reason',label:'Why is the order being kept?',type:'select',required:true,fullWidth:true,value:'',options:[
+      {value:'',label:'Choose a reason...'},...Object.entries(KEEP_ORDER_REASONS).map(([value,label])=>({value,label}))],
+     help:'The order stays active and the payment is not refunded.'},
+    {name:'note',label:'Note (optional, only administrators see it)',type:'textarea',maxLength:500},
+  ],'Keep order');
+  if(!values)return false;
+  const result=await api(`/api/admin/orders/${encodeURIComponent(orderId)}/keep-order`,{method:'POST',body:JSON.stringify({reason:values.reason,requestedAt,note:String(values.note||'').trim()})});
+  status(`${orderId} is kept. Cancellation request ${result.resolution}; no refund was made.${result.auditRecorded===false?' Warning: the audit log entry could not be saved.':''}`);
+  return true;
+}
+function cancellationRequestMarkup(order){const request=order.cancellationRequest;if(!request)return closedCancellationMarkup(order);const fee=Number(request.feeDue||0);return `<div class="order-cancellation"><strong>Customer cancellation requested</strong><span>Status: ${escapeText(request.status)} | Fee: Rs ${escapeText(fee)} (${request.feePaid===true?'paid':'due'})</span>${collectedFeeReminder(order)}${fee>0&&request.feePaid!==true&&request.status==='requested'?`<div class="actions"><button class="success" data-action="mark-cancellation-fee-paid" data-id="${escapeText(order.id)}">Collect Rs ${escapeText(fee)} fee</button></div>`:''}${canKeepOrder(order)?`<div class="actions"><button class="success" data-action="keep-order" data-id="${escapeText(order.id)}" data-requested="${escapeText(request.requestedAt||'')}">Keep order</button></div>`:''}</div>`;}
 function refundRequestMarkup(order){
   const request=order.refundRequest;if(!request)return '';
   const amount=Number(request.amount||0)/100;
@@ -764,35 +1529,159 @@ function renderOrdersView(){
     const tone=statusTone(order.status);
     const address=order.address||{};
     const cancellation=order.cancellationReason?`<div class="order-cancellation"><strong>Cancellation reason</strong><span>${escapeText(order.cancellationReason)}</span></div>`:'';
-    const collectButton=!paymentTest&&order.paymentMethod==='cod'&&order.paymentStatus==='pending'&&order.status!=='cancelled'?`<button class="success" data-action="mark-cod-paid" data-id="${escapeText(order.id)}">Mark as Paid</button>`:'';
+    const codDue=Number(order.codAmountDue||order.grandTotal||0);
+    const collectButton=!paymentTest&&order.paymentMethod==='cod'&&order.paymentStatus==='pending'&&order.status!=='cancelled'?`<button class="success" data-action="mark-cod-paid" data-id="${escapeText(order.id)}">Collect Rs ${escapeText(codDue)} COD Balance</button>`:'';
     const lateFeeButton=!paymentTest&&Number(order.tryAtHomeLateFeeDue||0)>0&&order.tryAtHomeLateFeePaid!==true?`<button class="success" data-action="mark-try-home-late-fee-paid" data-id="${escapeText(order.id)}">Collect Rs ${escapeText(order.tryAtHomeLateFeeDue)} Late Fee</button>`:'';
     const tryHomeSummary=Number(order.tryAtHomeFee||0)>0?`<div class="order-cancellation"><strong>Try at Home</strong><span>Initial fee: Rs ${escapeText(order.tryAtHomeFee)}${Number(order.tryAtHomeLateFeeDue||0)>0?` | Late fee: Rs ${escapeText(order.tryAtHomeLateFeeDue)} (${order.tryAtHomeLateFeePaid===true?'paid':'due'})`:''}</span></div>`:'';
-    const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
-    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${escapeText(order.createdAt||'')}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong></div></div><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong><span>${escapeText(address.phone||'-')}</span></div><div><small>Delivery address</small><strong>${escapeText(address.street||'-')}</strong><span>${escapeText([address.city,address.state,address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${escapeText(order.paymentCollectedAt||'')}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${tryHomeSummary}${cancellation}${actions}</article>`;
+    const trackingAllowed=!paymentTest&&['confirmed','preparing','packed','out_for_delivery','delivered'].includes(order.status);
+    const trackingButton=trackingAllowed&&order.cancellationRequest?.status!=='requested'?'<button class="secondary" data-action="save-tracking-id" data-id="'+escapeText(order.id)+'">'+(order.trackingId?'Edit Tracking ID':'Add Tracking ID')+'</button>':'';
+    const trackingSummary=trackingAllowed&&order.trackingId?'<div class="order-cancellation"><strong>Courier tracking ID</strong><span>'+escapeText(order.trackingId)+'</span><small>Customer sees it on Track Order with a Track on DTDC link.</small></div>':'';
+    const receiptButton=order.status==='delivered'&&!paymentTest?'<button class="secondary" data-action="download-order-receipt" data-id="'+escapeText(order.id)+'">Payment Receipt (PDF)</button>':'';
+    const taxButtons=gstInvoiceReady&&!paymentTest&&['packed','out_for_delivery','delivered'].includes(order.status)?'<button class="secondary" data-action="issue-gst-invoice" data-id="'+escapeText(order.id)+'">Issue GST Invoice</button><button class="secondary" data-action="download-gst-invoice" data-id="'+escapeText(order.id)+'">Download GST Invoice</button>':'';
+    const accountButton=order.orderSource==='manual'?`<button class="secondary" data-action="${String(order.userId||'').startsWith('manual_')?'link-manual-order':'unlink-manual-order'}" data-id="${escapeText(order.id)}">${String(order.userId||'').startsWith('manual_')?'Link to customer account':'Unlink'}</button>`:'';
+    const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${accountButton}${receiptButton}${taxButtons}${trackingButton}${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
+    const codAdvance=order.paymentMethod==='cod'&&Number(order.codAdvanceAmount||0)>0?`<div class="order-cancellation"><strong>COD advance</strong><span>Rs ${escapeText(order.codAdvanceAmount)} online ${order.codAdvancePaid===true?'paid':'pending'} | Rs ${escapeText(codDue)} due at delivery</span></div>`:'';
+    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${escapeText(order.createdAt||'')}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong></div></div><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong><span>${escapeText(address.phone||'-')}</span>${address.alternatePhone?`<span>Alt: ${escapeText(address.alternatePhone)}</span>`:''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(address.street||'-')}</strong><span>${escapeText([address.city,address.state,address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${escapeText(order.paymentCollectedAt||'')}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
   }).join('');
   byId('content').innerHTML=`<h2>Recent orders</h2>${filters}<div class="grid">${cards||'<p>No orders match the selected filters.</p>'}</div>`;
+  const createButton=document.createElement('button');createButton.className='success';createButton.dataset.action='create-manual-order';createButton.textContent='Create Manual Order';
+  byId('content').querySelector('h2').after(createButton);
+  byId('content').querySelectorAll('.order-card').forEach(card=>{
+    const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);
+    if(!order)return;
+    if(order.paymentStatus==='pending'&&order.status==='payment_pending'&&['external_pending','upi','card'].includes(order.paymentMethod)){
+      const button=document.createElement('button');button.className='success';button.dataset.action='manual-order-payment';button.dataset.id=order.id;button.textContent='Verify Direct QR / Bank Payment';
+      card.querySelector(':scope > .actions')?.appendChild(button);
+    }
+    if(canEditOrderAddress(order)){
+      const button=document.createElement('button');button.className='secondary';button.dataset.action='edit-order-address';button.dataset.id=order.id;button.textContent='Edit Address';
+      card.querySelector(':scope > .actions')?.appendChild(button);
+    }
+    const changes=Array.isArray(order.changeHistory)?order.changeHistory:[];
+    const lastChange=[...changes].reverse().find(change=>change.from);
+    if(order.replacedBy||order.paymentTransferredFrom||lastChange){
+      const parts=[];
+      if(order.replacedBy)parts.push(`Replaced by ${order.replacedBy}; payment moved, no refund issued.`);
+      if(order.paymentTransferredFrom)parts.push(`Replacement for ${order.paymentTransferredFrom}; payment moved from that order.`);
+      if(lastChange?.from)parts.push(`Previous address: ${[lastChange.from.name,lastChange.from.phone,lastChange.from.street,lastChange.from.city,lastChange.from.state,lastChange.from.pincode].filter(Boolean).join(', ')} (changed by ${lastChange.byName||'administrator'}: ${lastChange.reason||'-'})`);
+      const note=document.createElement('p');note.className='muted';note.textContent=parts.join(' ');
+      card.appendChild(note);
+    }
+    if(order.paymentMethod==='cashfree'){
+      const refund=order.refundRequest&&order.refundRequest.provider==='cashfree'?order.refundRequest:null;
+      const info=document.createElement('p');info.className='muted';
+      info.textContent='Cashfree payment'+(order.cashfreePaymentId?' '+order.cashfreePaymentId:'')+(refund?' · refund '+refund.status+(refund.attempt>1?' (attempt '+refund.attempt+')':''):'');
+      card.appendChild(info);
+      const bar=card.querySelector(':scope > .actions');
+      const inFlight=refund&&['submitting','submitted','processing','uncertain'].includes(refund.status);
+      if(bar&&order.paymentStatus==='paid'&&order.status!=='delivered'&&!inFlight){const refundButton=document.createElement('button');refundButton.className='danger';refundButton.dataset.action='cashfree-refund';refundButton.dataset.id=order.id;refundButton.textContent='Refund via Cashfree';bar.appendChild(refundButton);}
+      if(bar&&order.paymentStatus==='paid'&&canEditOrderAddress(order)){const replaceButton=document.createElement('button');replaceButton.className='danger';replaceButton.dataset.action='cancel-replace-order';replaceButton.dataset.id=order.id;replaceButton.textContent='Cancel (no refund) & replace';bar.appendChild(replaceButton);}
+      if(bar&&order.paymentStatus!=='paid'&&order.paymentStatus!=='refunded'&&order.paymentStatus!=='transferred'){const verifyButton=document.createElement('button');verifyButton.className='secondary';verifyButton.dataset.action='cashfree-payment-check';verifyButton.dataset.id=order.id;verifyButton.textContent='Check payment with Cashfree';bar.appendChild(verifyButton);}
+      if(bar&&inFlight){const checkButton=document.createElement('button');checkButton.className='secondary';checkButton.dataset.action='cashfree-refund-check';checkButton.dataset.id=order.id;checkButton.textContent='Check Cashfree refund status';bar.appendChild(checkButton);}
+    }
+    if(order.externalPayment){
+      const detail=document.createElement('p');detail.className='muted';
+      detail.textContent=`External ${order.externalPayment.method} · Paid ${order.externalPayment.paymentDate} · Ref ${order.externalPayment.reference}`;
+      card.appendChild(detail);
+      const returned=order.externalRefund;
+      if(returned){
+        const note=document.createElement('p');note.className='muted';
+        note.textContent=`Refunded Rs ${Number(returned.amountPaise||0)/100} by ${externalRefundMethodLabel(returned.method)} on ${returned.refundDate} · Ref ${returned.reference}`;
+        card.appendChild(note);
+      }
+      if(canRefundExternalOrder(order)){
+        const refundButton=document.createElement('button');refundButton.className='danger';refundButton.dataset.action='external-refund-cancel';refundButton.dataset.id=order.id;
+        refundButton.textContent=`Refund ₹${Number(order.externalPayment.amountPaise||0)/100} & Cancel`;
+        card.querySelector(':scope > .actions')?.appendChild(refundButton);
+      }
+    }
+  });
   byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(!order)return;const marker=card.querySelector('.actions')||card.lastElementChild;marker?.insertAdjacentHTML('beforebegin',cancellationRequestMarkup(order)+refundRequestMarkup(order)+exchangeRequestsMarkup(order));});
   addBulkControls('orders',['confirmed','preparing','packed','out_for_delivery','delivered','cancelled'],'.order-card');
+  if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
 }
-function applicationTransitions(status){return {SUBMITTED:['UNDER_REVIEW'],UNDER_REVIEW:['APPROVED','REJECTED'],APPROVED:['ACTIVE'],ACTIVE:['SUSPENDED'],SUSPENDED:['ACTIVE']}[status]||[];}
+function renderExternalPaymentReport(report){
+  const section=document.createElement('section');section.className='order-filters';section.setAttribute('aria-label','External payment reconciliation');
+  const count=Number(report?.count||0),amount=Number(report?.amountPaise||0)/100;
+  const rows=Array.isArray(report?.payments)?report.payments:[];
+  section.innerHTML=`<label>External payment month<input type="month" data-external-payment-month value="${escapeText(externalPaymentMonth)}"></label><div class="order-filter-summary"><strong>${escapeText(count)} verified payments · Rs ${escapeText(amount.toFixed(2))}${Number(report?.refundedPaise||0)>0?` · Refunded Rs ${escapeText((Number(report.refundedPaise)/100).toFixed(2))}`:''}</strong><small>${escapeText(report?.notice||'Operational reconciliation only.')}</small></div><details><summary>View payment references</summary><table><thead><tr><th>Payment date</th><th>Order</th><th>Customer</th><th>Method</th><th>Amount</th><th>Reference</th><th>Refunded</th></tr></thead><tbody>${rows.map(item=>`<tr><td>${escapeText(item.paymentDate)}</td><td>${escapeText(item.orderId)}</td><td>${escapeText(item.customer||'-')}</td><td>${escapeText(item.method)}</td><td>Rs ${escapeText((Number(item.amountPaise||0)/100).toFixed(2))}</td><td>${escapeText(item.reference)}</td><td>${item.refundedPaise?escapeText(`Rs ${(Number(item.refundedPaise)/100).toFixed(2)} · ${item.refundDate} · ${externalRefundMethodLabel(item.refundMethod)} · ${item.refundReference}`):'-'}</td></tr>`).join('')}</tbody></table>${rows.length?'':'<p>No external payments recorded for this month.</p>'}</details>`;
+  byId('content').querySelector('[data-action="create-manual-order"]').after(section);
+}
+function auditMoney(value){const amount=Number(value||0);return `Rs ${Number.isFinite(amount)?amount.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'0.00'}`;}
+function renderBillingAudit(report){
+  if(report?.mode!=='read_only_preview'||report?.financialReportApproved!==false)throw new Error('Unexpected billing release mode; preview not available.');
+  const summary=report?.summary||{};
+  const metrics=[
+    ['Delivered orders',summary.deliveredOrders||0],
+    ['Items sold',summary.itemsSold||0],
+    ['Estimated delivered-order value',auditMoney(summary.deliveredOrderValueEstimate)]
+  ];
+  byId('content').innerHTML=`<section class="audit-hero"><div><p class="audit-eyebrow">Admin-only operational preview</p><h2>Delivered Order Activity</h2><p>Operational estimates only. Not a financial statement, tax report, verified purchase record, or GST credit calculation.</p></div><label>Month<input type="month" data-billing-month value="${escapeText(report?.month||billingMonth)}"></label></section><p class="audit-warning"><strong>Read-only preview.</strong> Supplier-bill uploads, downloads, financial reporting and PDF exports are disabled until the full audit passes verification.</p><section class="audit-kpis">${metrics.map(([label,value])=>`<article><span>${escapeText(label)}</span><strong>${escapeText(value)}</strong></article>`).join('')}</section><p class="muted audit-note">${escapeText(report?.notice||'Operational information only, not an accounting or tax report.')}</p>`;
+}
+function applicationTransitions(status){return {SUBMITTED:['UNDER_REVIEW'],UNDER_REVIEW:['APPROVED','REJECTED'],APPROVED:['ACTIVE'],ACTIVE:['SUSPENDED'],SUSPENDED:['ACTIVE'],REJECTED:['UNDER_REVIEW']}[status]||[];}
 function productTransitions(status){return {SUBMITTED:['UNDER_REVIEW'],UNDER_REVIEW:['APPROVED','REJECTED'],APPROVED:['PUBLISHED'],PUBLISHED:['APPROVED']}[status]||[];}
 function productRequestTransitions(status){return {SUBMITTED:['UNDER_REVIEW'],UNDER_REVIEW:['APPROVED','REJECTED']}[status]||[];}
+const SHOP_GST_LABELS={unknown:'GST not set',registered:'GST registered',not_registered:'No GST'};
+const SHOP_GST_FLAGS={added:'GST added at checkout',unpublished:'Unpublished: price + GST is above MRP',no_rate:'No change: GST Verification Required',no_gst_due:'No change: 0% GST'};
+function shopGstBadge(item){
+  if(item.gstStatus==='registered')return `<p class="gst-badge gst-set"><strong>GST ✓</strong> ${escapeText(item.gstin||'GSTIN not entered')}</p>`;
+  if(item.gstStatus==='not_registered')return `<p class="gst-badge gst-missing"><strong>No GST</strong> | ${item.gstPricingAppliedAt?'GST added at checkout since '+escapeText(String(item.gstPricingAppliedAt).slice(0,10)):'nothing changed for customers yet'}</p>`;
+  return '<p class="gst-badge"><strong>GST not set</strong></p>';
+}
+function shopGstButtons(item){
+  const id=escapeText(item.id);
+  const preview=item.gstStatus==='not_registered'?`<button class="secondary" data-action="preview-shop-gst" data-id="${id}">${item.gstPricingAppliedAt?'View GST prices':'Preview GST prices'}</button>`:'';
+  return `<button class="secondary" data-action="shop-gst" data-id="${id}">Set shop GST</button>${preview}`;
+}
+async function editShopGst(id){
+  const item=currentVendors.find(store=>store.id===id);if(!item)throw new Error('Store details are no longer available. Refresh and try again.');
+  const values=await formDialog('Shop GST: '+item.shopName,[
+    {name:'gstStatus',label:'GST status',type:'select',required:true,value:item.gstStatus||'unknown',options:Object.entries(SHOP_GST_LABELS).map(([value,label])=>({value,label})),
+      help:'Customers never see this label or the GSTIN. "No GST" changes nothing until you preview and apply. Choosing anything else removes the added GST and republishes at once.'},
+    {name:'gstin',label:'GSTIN (optional)',value:item.gstin||'',maxLength:15,help:'15 characters. Leave empty for a shop with no GST.'},
+  ],'Save');
+  if(!values)return;
+  await api(`/api/admin/vendors/${encodeURIComponent(id)}/gst`,{method:'PATCH',body:JSON.stringify({gstStatus:values.gstStatus,gstin:String(values.gstin||'').trim()})});
+  status(item.shopName+': shop GST saved.');
+  if(values.gstStatus==='not_registered'&&!item.gstPricingAppliedAt){await showShopGstPreview(id);return;}
+  await loadTab('vendors');
+}
+async function showShopGstPreview(id){
+  const preview=(await api(`/api/admin/vendors/${encodeURIComponent(id)}/gst-preview`)).preview;
+  const money=paise=>'Rs '+(paise/100).toFixed(2);
+  const live=Boolean(preview.gstPricingAppliedAt),summary=preview.summary;
+  const rows=preview.products.map(item=>`<tr><td>${escapeText(item.name)}${item.status==='PUBLISHED'?'':' <small>('+escapeText(item.status)+')</small>'}</td><td>${escapeText(item.options.join(', '))}</td><td>${money(item.shopPricePaise)}</td><td>${money(item.currentPricePaise)}</td><td>${item.gstRate===null?'Not set':escapeText(item.gstRate)+'%'}</td><td>${money(item.mrpPaise)}</td><td>${item.gstAddedPaise?'+'+money(item.gstAddedPaise):'-'}</td><td><strong>${item.flag==='unpublished'?'<s>'+money(item.checkoutPricePaise)+'</s>':money(item.checkoutPricePaise)}</strong></td><td>${escapeText(SHOP_GST_FLAGS[item.flag]??item.flag)}</td></tr>`).join('');
+  const actions=live?'<button class="secondary" data-action="cancel-shop-gst">Back to shops</button>':`<button class="success" data-action="apply-shop-gst" data-id="${escapeText(id)}">Apply</button><button class="secondary" data-action="cancel-shop-gst">Cancel</button>`;
+  byId('content').innerHTML=`<h2>Checkout GST: ${escapeText(preview.shopName)}</h2><p>${live?'This is live.':'Nothing has changed yet. Check the list, then Apply.'} The website keeps showing today\'s price. GST is added to it at checkout. A product whose price + GST is above MRP is unpublished until its price or MRP is changed. The shop price stays as it is, and orders already placed do not change.</p><p class="muted">${summary.products} products | ${summary.added} get GST at checkout | <strong>${summary.unpublished} ${live?'are':'will be'} unpublished</strong> | ${summary.no_rate} without a GST rate</p><div class="actions">${actions}</div><table><thead><tr><th>Product</th><th>Variant</th><th>Shop price</th><th>Website price</th><th>GST rate</th><th>MRP</th><th>GST at checkout</th><th>Customer pays</th><th>Note</th></tr></thead><tbody>${rows||'<tr><td colspan="9">This shop has no products.</td></tr>'}</tbody></table>`;
+}
 function renderVendors(items){
   currentVendors=Array.isArray(items)?items:[]; const f=adminFilters.vendors;
-  const filtered=currentVendors.filter(item=>matchesAdminSearch(item,['shopName','ownerName','registeredEmail','registeredMobile','address','city','pincode','description','category','id'])&&(f.status==='all'||item.status===f.status)&&(f.category==='all'||item.category===f.category));
-  const controls=[adminSelect('Status','status',currentVendors.map(item=>item.status),f.status),adminSelect('Category','category',currentVendors.map(item=>item.category),f.category)];
-  byId('content').innerHTML=`<h2>Shop applications</h2><div class="actions"><button class="success" data-action="create-store">Create Local Store</button></div>${adminFilterBar('Shop application filters',controls,filtered.length,currentVendors.length)}<div class="grid">${filtered.map(item=>`<article class="card"><h3>${escapeText(item.shopName)}</h3><small>${escapeText(item.id)}</small><p>${escapeText(item.ownerName)} / ${escapeText(item.registeredEmail)} / ${escapeText(item.registeredMobile)}</p><p class="muted">${escapeText(item.address)}, ${escapeText(item.city)} ${escapeText(item.pincode)} - ${escapeText(item.description)}</p>${item.rejectionReason?`<p class="error">${escapeText(item.rejectionReason)}</p>`:''}<strong>${escapeText(item.status)}</strong><div class="actions"><button data-action="edit-store" data-id="${escapeText(item.id)}">Edit Store</button>${applicationTransitions(item.status).map(status=>`<button class="${['REJECTED','SUSPENDED'].includes(status)?'danger':'success'}" data-action="vendor" data-id="${escapeText(item.id)}" data-value="${status}">${escapeText(status.replaceAll('_',' '))}</button>`).join('')}</div></article>`).join('')||'<p>No shop applications match the current search and filters.</p>'}</div>`;
+  const filtered=currentVendors.filter(item=>matchesAdminSearch(item,['shopName','ownerName','registeredEmail','registeredMobile','address','city','pincode','description','category','id'])&&(f.status==='all'||item.status===f.status)&&(f.category==='all'||item.category===f.category)&&(f.gst==='all'||(item.gstStatus||'unknown')===f.gst));
+  const gstFilter=`<label>Shop GST<select data-admin-filter="gst">${[['all','All'],...Object.entries(SHOP_GST_LABELS)].map(([value,label])=>`<option value="${value}"${f.gst===value?' selected':''}>${label}</option>`).join('')}</select></label>`;
+  const controls=[adminSelect('Status','status',currentVendors.map(item=>item.status),f.status),adminSelect('Category','category',currentVendors.map(item=>item.category),f.category),gstFilter];
+  byId('content').innerHTML=`<h2>Shop applications</h2><div class="actions"><button class="success" data-action="create-store">Create Local Store</button></div>${adminFilterBar('Shop application filters',controls,filtered.length,currentVendors.length)}<div class="grid">${filtered.map(item=>`<article class="card"><h3>${escapeText(item.shopName)}</h3><small>${escapeText(item.id)}</small><p>${escapeText(item.ownerName)} / ${escapeText(item.registeredEmail)} / ${escapeText(item.registeredMobile)}</p><p class="muted">${escapeText(item.address)}, ${escapeText(item.city)} ${escapeText(item.pincode)} - ${escapeText(item.description)}</p>${item.rejectionReason?`<p class="error">${escapeText(item.rejectionReason)}</p>`:''}<strong>${escapeText(item.status)}</strong>${shopGstBadge(item)}<div class="actions">${whatsAppContact(item.registeredMobile, 'WhatsApp Shop Owner')}<button data-action="edit-store" data-id="${escapeText(item.id)}">Edit Store</button>${shopGstButtons(item)}${applicationTransitions(item.status).map(status=>`<button class="${['REJECTED','SUSPENDED'].includes(status)?'danger':'success'}" data-action="vendor" data-id="${escapeText(item.id)}" data-value="${status}">${escapeText(status.replaceAll('_',' '))}</button>`).join('')}</div></article>`).join('')||'<p>No shop applications match the current search and filters.</p>'}</div>`;
 }
+function gstMissingBanner(items){const missing=items.filter(item=>item.gst&&item.gst.status!=='set').length;return missing?'<p class="gst-banner"><strong>'+missing+' product'+(missing===1?'':'s')+' on this page ha'+(missing===1?'s':'ve')+' no GST set.</strong> Tick the products, choose <em>Set GST / HSN</em> in the bulk action list and save once.</p>':'';}
 function renderShopProducts(items,applications=shopProductStores){
-  const storeMap=new Map(applications.map(item=>[item.id,item.shopName||item.id]));
-  const storeIds=[...new Set(items.map(item=>item.applicationId))];
-  if(shopProductFilter!=='all'&&!storeIds.includes(shopProductFilter))shopProductFilter='all';
-  const stores=storeIds.map(id=>({id,name:storeMap.get(id)||id})).sort((a,b)=>a.name.localeCompare(b.name));
+  const stores=shopProductPagination.filters.shops||[];
+  const storeMap=new Map([...applications.map(item=>[item.id,item.shopName||item.id]),...stores.map(item=>[item.id,item.name])]);
   const f=adminFilters['shop-products'];
-  const filtered=items.filter(item=>(shopProductFilter==='all'||item.applicationId===shopProductFilter)&&(f.status==='all'||item.status===f.status)&&(f.category==='all'||item.category===f.category)&&matchesAdminSearch({...item,storeName:storeMap.get(item.applicationId)},['name','brand','category','department','description','id','applicationId','storeName']));
+  const filtered=items;
+  const page=shopProductPagination.page;
+  const totalPages=shopProductPagination.totalPages;
+  const startItem=shopProductPagination.total?(page-1)*shopProductPagination.pageSize+1:0;
+  const endItem=Math.min(page*shopProductPagination.pageSize,shopProductPagination.total);
+  const sizeOptions=[10,25,50,100].map(size=>'<option value="'+size+'"'+(shopProductPagination.pageSize===size?' selected':'')+'>'+size+'</option>').join('');
+  const paginationNav='<nav class="actions product-pagination" aria-label="Product pages">'
+    +'<button class="secondary" data-action="shop-products-page" data-page="1"'+(page<=1?' disabled':'')+'>First</button>'
+    +'<button class="secondary" data-action="shop-products-page" data-page="'+Math.max(1,page-1)+'"'+(page<=1?' disabled':'')+'>Previous</button>'
+    +'<span>Page <strong>'+page+'</strong> of <strong>'+totalPages+'</strong></span>'
+    +'<button class="secondary" data-action="shop-products-page" data-page="'+Math.min(totalPages,page+1)+'"'+(page>=totalPages?' disabled':'')+'>Next</button>'
+    +'<button class="secondary" data-action="shop-products-page" data-page="'+totalPages+'"'+(page>=totalPages?' disabled':'')+'>Last</button>'
+    +'<label>Products per page <select data-shop-products-page-size>'+sizeOptions+'</select></label></nav>';
   const options=['<option value="all"'+(shopProductFilter==='all'?' selected':'')+'>All Shops</option>',...stores.map(store=>`<option value="${escapeText(store.id)}"${shopProductFilter===store.id?' selected':''}>${escapeText(store.name)}</option>`)].join('');
-  const extra=[adminSelect('Status','status',items.map(item=>item.status),f.status),adminSelect('Category','category',items.map(item=>item.category),f.category)].join('');
-  byId('content').innerHTML=`<h2>Shop product submissions</h2><div class="actions"><button class="success" data-action="create-shop-product">Add Product for Local Store</button><button class="success" data-action="bulk-shop-products">Bulk Upload CSV</button><button class="secondary" data-action="download-product-template">Download CSV Template</button></div><section class="order-filters" aria-label="Shop product filters"><label>Shop<select data-shop-product-filter>${options}</select></label>${extra}<div class="order-filter-summary"><span><strong>${filtered.length}</strong> of ${items.length} products</span></div></section><div class="grid">${filtered.map(item=>`<article class="card"><div class="inventory-product-heading">${inventoryThumbnail(item)}<div><h3>${escapeText(item.name)}</h3><small>${escapeText(storeMap.get(item.applicationId)||item.applicationId)} · ${escapeText(item.id)}</small></div></div><p>${escapeText(item.category)} | Store price Rs ${escapeText((item.pricePaise/100).toFixed(2))} | Customer price Rs ${escapeText(((item.customerPricePaise??item.pricePaise)/100).toFixed(2))} | Commission Rs ${escapeText(((item.commissionPaise??0)/100).toFixed(2))} | total stock ${escapeText(item.inventory)}</p>${item.tryAtHomeEnabled===true?'<p><strong>Try at Home enabled</strong> | two sizes | Rs 50 initial fee | 15-minute decision window</p>':''}<p>${(item.variants||[]).map(variant=>`${escapeText(variant.size)}: <strong>${escapeText(variant.inventory)}</strong>`).join(' · ')}</p><p class="muted">${escapeText(item.description)}</p>${item.rejectionReason?`<p class="error">${escapeText(item.rejectionReason)}</p>`:''}<strong>${escapeText(item.status)}</strong><div class="actions"><button data-action="edit-shop-product" data-id="${escapeText(item.id)}" data-name="${escapeText(item.name)}" data-description="${escapeText(item.description)}" data-price="${escapeText((item.pricePaise/100).toFixed(2))}" data-original="${escapeText((item.originalPricePaise/100).toFixed(2))}">Edit Details</button><button class="${item.outsideNeemuchDeliveryEnabled===true?'secondary':'success'}" data-action="toggle-outside-delivery" data-id="${escapeText(item.id)}">${item.outsideNeemuchDeliveryEnabled===true?'Disable Outside Delivery':'Enable Outside Delivery'}</button>${productTransitions(item.status).map(status=>`<button class="${status==='REJECTED'?'danger':'success'}" data-action="shop-product" data-id="${escapeText(item.id)}" data-value="${status}">${escapeText(status==='APPROVED'&&item.status==='PUBLISHED'?'UNPUBLISH':status.replaceAll('_',' '))}</button>`).join('')}</div></article>`).join('')||'<p>No products match the current search and filters.</p>'}</div>`;
+  const extra=[adminSelect('Status','status',shopProductPagination.filters.statuses||[],f.status),adminSelect('Category','category',shopProductPagination.filters.categories||[],f.category)].join('');
+  byId('content').innerHTML=`<h2>Shop product submissions</h2><div class="actions"><button class="success" data-action="create-shop-product">Add Product for Local Store</button><button class="success" data-action="bulk-shop-products">Bulk Upload CSV</button><button class="secondary" data-action="download-product-template">Download CSV Template</button><button class="secondary" data-action="download-colour-product-template">Download Colour CSV Template</button><button class="secondary" data-action="download-gst-review">Download GST Research CSV</button><button class="secondary" data-action="approve-official-watch-rates">Approve source-backed Casio rates</button><button class="secondary" data-action="upload-gst-review">Upload Approved GST CSV</button></div><section class="order-filters" aria-label="Shop product filters"><label>Shop<select data-shop-product-filter>${options}</select></label>${extra}<div class="order-filter-summary"><span><strong>${startItem}–${endItem}</strong> of ${shopProductPagination.total} matching products (${shopProductPagination.globalTotal} in catalogue)</span></div></section>${gstMissingBanner(filtered)}${paginationNav}<div class="grid">${filtered.map(item=>`<article class="card"><div class="inventory-product-heading">${inventoryThumbnail(item)}<div><h3>${escapeText(item.name)}</h3><small>${escapeText(storeMap.get(item.applicationId)||item.applicationId)} · ${escapeText(item.id)}</small></div></div><p>${escapeText(item.category)} | Store price Rs ${escapeText((item.pricePaise/100).toFixed(2))} | Customer price Rs ${escapeText(((item.customerPricePaise??item.pricePaise)/100).toFixed(2))} | Commission ${escapeText(((item.commissionBasisPoints??500)/100).toFixed(2))}% ${item.commissionOverrideBasisPoints==null?'(default)':'(custom)'} (Rs ${escapeText(((item.commissionPaise??0)/100).toFixed(2))})${item.gstAddedPaise?' | + GST Rs '+escapeText((item.gstAddedPaise/100).toFixed(2))+' at checkout (shop has no GST)':''}${item.gstHidden?' | <strong>UNPUBLISHED: price + GST is above MRP</strong>':''} | total stock ${escapeText(item.inventory)}</p>${gstBadge(item.gst)}${item.tryAtHomeEnabled===true?'<p><strong>Try at Home enabled</strong> | two sizes | Rs 50 initial fee | 15-minute decision window</p>':''}<p>${(item.variants||[]).map(variant=>`${escapeText(variant.size)}: <strong>${escapeText(variant.inventory)}</strong>`).join(' · ')}</p><p class="muted">${escapeText(item.description)}</p>${item.rejectionReason?`<p class="error">${escapeText(item.rejectionReason)}</p>`:''}<strong>${escapeText(item.status)}</strong><div class="actions"><button data-action="edit-shop-product" data-id="${escapeText(item.id)}" data-name="${escapeText(item.name)}" data-description="${escapeText(item.description)}" data-price="${escapeText((item.pricePaise/100).toFixed(2))}" data-original="${escapeText((item.originalPricePaise/100).toFixed(2))}">Edit Details</button><button data-action="edit-product-commission" data-id="${escapeText(item.id)}">Set commission</button><button class="secondary" data-action="set-gst-classification" data-id="${escapeText(item.id)}">Set GST / HSN</button><button class="${item.outsideNeemuchDeliveryEnabled===true?'secondary':'success'}" data-action="toggle-outside-delivery" data-id="${escapeText(item.id)}">${item.outsideNeemuchDeliveryEnabled===true?'Disable Outside Delivery':'Enable Outside Delivery'}</button><button class="danger" data-action="remove-shop-product" data-id="${escapeText(item.id)}" data-name="${escapeText(item.name)}">Remove</button>${productTransitions(item.status).map(status=>`<button class="${status==='REJECTED'?'danger':'success'}" data-action="shop-product" data-id="${escapeText(item.id)}" data-value="${status}">${escapeText(status==='APPROVED'&&item.status==='PUBLISHED'?'UNPUBLISH':status.replaceAll('_',' '))}</button>`).join('')}</div></article>`).join('')||'<p>No products match the current search and filters.</p>'}</div>${paginationNav}`;
   byId('content').querySelectorAll('.card').forEach(card=>{const id=card.querySelector('[data-action="edit-shop-product"]')?.dataset.id;const item=filtered.find(product=>product.id===id);const heading=card.querySelector('h3');if(item?.exchangeAvailable===true)heading?.insertAdjacentHTML('afterend','<p><strong>Size exchange enabled</strong> | Rs 50 fee</p>');if(item?.outsideNeemuchDeliveryEnabled===true)heading?.insertAdjacentHTML('afterend','<p><strong>Outside Neemuch delivery requests enabled</strong></p>');});
 }
 function renderShopProductRequests(items){
@@ -805,10 +1694,26 @@ function storeReviewActions(item){
   const actions={pending:[['approved','Approve','success'],['rejected','Reject','danger']],approved:[['hidden','Hide','secondary']],rejected:[['approved','Approve','success']],hidden:[['approved','Approve','success']]}[item.status]||[];
   return actions.map(([value,label,style])=>`<button class="${style}" data-action="store-review" data-id="${escapeText(item.id)}" data-value="${value}">${label}</button>`).join('');
 }
+function renderProductReviews(items){
+  const all=Array.isArray(items)?items:[];
+  const filtered=all.filter(item=>matchesAdminSearch(item,
+    ['productId','customerName','customerEmail','title','comment','status','id']));
+  byId('content').innerHTML="<h2>Product reviews</h2><p class='muted'>Submissions and photos remain private until approved. Unverified reviews are clearly labeled.</p><div class='grid'>"+
+    (filtered.map(item=>`<article class="card">
+      <div class="order-heading"><div><h3>Product: ${escapeText(item.productId)}</h3>
+        <small>${escapeText(item.id)}</small></div>${statusBadge(item.status)}</div>
+      <p><strong>${escapeText(item.rating)} / 5 stars</strong> ${item.title?escapeText(item.title):''}</p>
+      <p>${escapeText(item.comment)}</p>
+      ${item.hasPhoto?`<img src="/api/admin/review-photo/${encodeURIComponent(item.id)}" alt="Submitted review photo" loading="lazy" style="width:160px;height:160px;object-fit:contain;border-radius:12px">`:''}
+      <p class="muted">Customer: ${escapeText(item.customerName)} — ${escapeText(item.customerEmail)}</p>
+      <p class="muted">${item.verifiedPurchase?'Verified purchase':'No purchase verified'} · ${escapeText(item.updatedAt||item.createdAt||'')}</p>
+      <div class="actions">${storeReviewActions(item).replaceAll('data-action="store-review"','data-action="product-review"')}</div>
+    </article>`).join('')||'<p>No matching product reviews.</p>')+'</div>';
+}
 function renderStoreReviews(items){
   const all=Array.isArray(items)?items:[];
   const filtered=all.filter(item=>matchesAdminSearch(item,['storeName','customerName','customerEmail','title','comment','status','id']));
-  byId('content').innerHTML=`<h2>Store reviews</h2><p class="muted">New verified-purchase reviews stay private until approved. Customer details are shown only in this private administrator view.</p><div class="grid">${filtered.map(item=>`<article class="card"><div class="order-heading"><div><h3>${escapeText(item.storeName||item.storeId)}</h3><small>${escapeText(item.id)}</small></div>${statusBadge(item.status)}</div><p><strong>${escapeText(item.rating)} / 5 stars</strong>${item.title?` — ${escapeText(item.title)}`:''}</p><p>${escapeText(item.comment)}</p><p class="muted">Customer: ${escapeText(item.customerName)} · ${escapeText(item.customerEmail)}</p><p class="muted">Updated: ${escapeText(item.updatedAt||item.createdAt||'')}</p><div class="actions">${storeReviewActions(item)}</div></article>`).join('')||'<p>No store reviews match the current search.</p>'}</div>`;
+  byId('content').innerHTML=`<h2>Store reviews</h2><p class="muted">All new reviews stay private until approved. Customer details are shown only in this private administrator view.</p><div class="grid">${filtered.map(item=>`<article class="card"><div class="order-heading"><div><h3>${escapeText(item.storeName||item.storeId)}</h3><small>${escapeText(item.id)}</small></div>${statusBadge(item.status)}</div><p><strong>${escapeText(item.rating)} / 5 stars</strong>${item.title?` — ${escapeText(item.title)}`:''}</p><p>${escapeText(item.comment)}</p>${item.hasPhoto?`<img src="/api/admin/review-photo/${encodeURIComponent(item.id)}" alt="Review photo" loading="lazy" style="width:160px;height:160px;object-fit:contain;border-radius:12px">`:""}<p class="muted">Customer: ${escapeText(item.customerName)} · ${escapeText(item.customerEmail)}</p><p class="muted">Updated: ${escapeText(item.updatedAt||item.createdAt||'')}</p><div class="actions">${storeReviewActions(item)}</div></article>`).join('')||'<p>No store reviews match the current search.</p>'}</div>`;
 }
 function renderInventory(items,shops=inventoryShops){
   const all=Array.isArray(items)?items:[]; const f=adminFilters.inventory;
@@ -823,18 +1728,330 @@ function renderInventory(items,shops=inventoryShops){
   ];
   byId('content').innerHTML=`<h2>Inventory</h2>${adminFilterBar('Inventory filters',controls,filtered.length,all.length)}<table><thead><tr><th>Product</th><th>Shop / category</th><th>Variant</th><th>Stock</th><th>Action</th></tr></thead><tbody>${filtered.map(item=>{const variant=[item.size&&item.size!==DEFAULT_VARIANT_SIZE?item.size:'',item.colour&&item.colour!==DEFAULT_VARIANT_COLOUR?item.colour:''].filter(Boolean).join(' / ')||'Single stock';return `<tr><td><div class="inventory-product-cell">${inventoryThumbnail(item)}<span><strong>${escapeText(item.productName)}</strong><br><small>${escapeText(item.brand||'-')}</small></span></div></td><td>${escapeText(item.storeName||'-')}<br><small>${escapeText([item.category,item.department].filter(Boolean).join(' / '))}</small></td><td>${escapeText(variant)}<br><small>${escapeText(item.variantId)}</small></td><td><strong>${escapeText(item.stock)}</strong></td><td><button data-action="inventory" data-id="${escapeText(item.variantId)}">Adjust</button></td></tr>`;}).join('')}</tbody></table>${filtered.length?'':'<p>No inventory matches the current search and filters.</p>'}`;
 }
-function renderCustomers(items){
-  const all=Array.isArray(items)?items:[]; const f=adminFilters.customers;
-  const filtered=all.filter(item=>matchesAdminSearch(item,['name','email','phone','id'])&&(f.status==='all'||(f.status==='active'&&item.is_active)||(f.status==='disabled'&&!item.is_active)));
-  const controls=[`<label>Status<select data-admin-filter="status"><option value="all"${f.status==='all'?' selected':''}>All</option><option value="active"${f.status==='active'?' selected':''}>Active</option><option value="disabled"${f.status==='disabled'?' selected':''}>Disabled</option></select></label>`];
-  byId('content').innerHTML=`<h2>Customers</h2><div class="actions"><button class="success" data-action="create-owner">Create Store Owner Account</button></div>${adminFilterBar('Customer filters',controls,filtered.length,all.length)}<table><thead><tr><th>Customer</th><th>Contact</th><th>Status</th><th>Action</th></tr></thead><tbody>${filtered.map(item=>`<tr><td>${escapeText(item.name)}<br><small>${escapeText(item.id)}</small></td><td>${escapeText(item.email)}<br>${escapeText(item.phone)}</td><td>${item.is_active?'Active':'Disabled'}</td><td><div class="actions"><button data-action="reset-customer-password" data-id="${escapeText(item.id)}">Reset Password</button><button class="${item.is_active?'danger':'success'}" data-action="customer" data-id="${escapeText(item.id)}" data-value="${item.is_active?'false':'true'}">${item.is_active?'Disable':'Enable'}</button></div></td></tr>`).join('')}</tbody></table>${filtered.length?'':'<p>No customers match the current search and filters.</p>'}`;
+function renderCustomers(items,pagination={}){
+  const all=Array.isArray(items)?items:[];
+  const f=adminFilters.customers;
+  const total=Number(pagination.total||0);
+  const page=Math.max(1,Number(pagination.page||1));
+  const pageSize=Number(pagination.pageSize||50);
+  const totalPages=Math.max(1,Number(pagination.totalPages||1));
+  const first=total?(page-1)*pageSize+1:0;
+  const last=total?first+all.length-1:0;
+  const controls=[
+    `<label>Status<select data-admin-filter="status"><option value="all"${f.status==='all'?' selected':''}>All</option><option value="active"${f.status==='active'?' selected':''}>Active</option><option value="disabled"${f.status==='disabled'?' selected':''}>Disabled</option></select></label>`,
+    `<label>Per page<select data-customer-page-size><option value="25"${pageSize===25?' selected':''}>25</option><option value="50"${pageSize===50?' selected':''}>50</option><option value="100"${pageSize===100?' selected':''}>100</option></select></label>`
+  ];
+  const navigation=`<nav class="actions" aria-label="Customer pages"><span>Showing ${first}–${last} of ${total} customers · Page ${page} of ${totalPages}</span><button class="secondary" data-action="customer-page" data-page="${page-1}"${page<=1?' disabled':''}>Previous</button><button class="secondary" data-action="customer-page" data-page="${page+1}"${page>=totalPages?' disabled':''}>Next</button></nav>`;
+  byId('content').innerHTML=`<h2>Customers</h2><div class="actions"><button class="success" data-action="create-owner">Create Store Owner Account</button></div><section class="order-filters" aria-label="Customer filters">${controls.join('')}<div class="order-filter-summary"><span><strong>${total}</strong> matching customers</span></div></section>${navigation}<table><thead><tr><th>Customer</th><th>Contact</th><th>Status</th><th>Action</th></tr></thead><tbody>${all.map(item=>`<tr><td>${escapeText(item.name)}<br><small>${escapeText(item.id)}</small></td><td>${escapeText(item.email||'')}<br>${escapeText(item.phone||'')}</td><td>${item.is_active?'Active':'Disabled'}</td><td><div class="actions">${whatsAppContact(item.phone)}<button data-action="reset-customer-password" data-id="${escapeText(item.id)}">Reset Password</button><button class="${item.is_active?'danger':'success'}" data-action="customer" data-id="${escapeText(item.id)}" data-value="${item.is_active?'false':'true'}">${item.is_active?'Disable':'Enable'}</button></div></td></tr>`).join('')}</tbody></table>${all.length?'':'<p>No customers match the current search and filters.</p>'}${navigation}`;
+}
+
+// Opens the product on the shop website, so an unfamiliar product or model name can be recognised at a glance.
+function deliveryProductUrl(request){const slug=typeof request.productSlug==='string'?request.productSlug.trim():'';if(!slug||slug==='.'||slug==='..')return '';try{return `https://vibe4you.in/product/${encodeURIComponent(slug)}`;}catch{return '';}}
+function addDeliveryProductLink(card,request){
+  const url=deliveryProductUrl(request),name=card.querySelector(':scope > p > strong');
+  if(!url||!name)return;
+  const open=(text,label)=>{const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.textContent=text;link.setAttribute('aria-label',label);return link;};
+  const productName=name.textContent;
+  name.replaceChildren(open(productName,`${productName} (opens the product page in a new tab)`));
+  const button=open('View Product ↗',`View product ${productName} for ${request.id}`);button.className='delivery-product-link';
+  button.style.cssText='display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:10px;background:#176c38;color:#fff;font-weight:700;text-decoration:none';
+  const line=document.createElement('p');line.appendChild(button);name.parentElement.after(line);
 }
 function renderOutsideDeliveryRequests(items){
   const all=Array.isArray(items)?items:[];window.__outsideDeliveryRequests=all;const f=adminFilters['outside-delivery'];
-  const filtered=all.filter(item=>{const address=item.address||{};const enriched={...item,destination:[address.name,address.phone,address.street,address.city,address.state,address.pincode].filter(Boolean).join(' ')};return matchesAdminSearch(enriched,['id','productName','storeName','status','destination','orderId'])&&(f.status==='all'||item.status===f.status);});
+  const needsFollowup=item=>['requested','quoted','payment_pending'].includes(item.status);
+  const overdue=item=>needsFollowup(item)&&Number.isFinite(new Date(item.createdAt).getTime())&&Date.now()-new Date(item.createdAt).getTime()>7*24*60*60*1000;
+  const filtered=all.filter(item=>{const address=item.address||{};const enriched={...item,destination:[address.name,address.phone,address.street,address.city,address.state,address.pincode].filter(Boolean).join(' ')};return matchesAdminSearch(enriched,['id','productName','storeName','status','destination','orderId'])&&(f.status==='all'||item.status===f.status)&&(!outsideFollowupOnly||overdue(item));});
+  const pageSize=25,totalPages=Math.max(1,Math.ceil(filtered.length/pageSize));outsideDeliveryPage=Math.min(Math.max(1,outsideDeliveryPage),totalPages);
+  const visible=filtered.slice((outsideDeliveryPage-1)*pageSize,outsideDeliveryPage*pageSize);
   const controls=[adminSelect('Status','status',all.map(item=>item.status),f.status)];
-  const cards=filtered.map(item=>{const address=item.address||{},quote=item.quote||{};const canQuote=['requested','quoted'].includes(item.status);const canReject=['requested','quoted'].includes(item.status);const quoteBlock=item.quote?`<div class="facts"><div class="fact"><small>Product subtotal</small><strong>Rs ${escapeText(quote.productSubtotal)}</strong></div><div class="fact"><small>Delivery charge</small><strong>Rs ${escapeText(quote.deliveryFee)}</strong></div><div class="fact"><small>Payment request</small><strong>Rs ${escapeText(quote.grandTotal)}</strong></div><div class="fact"><small>Delivery estimate</small><strong>${escapeText(quote.estimatedDelivery||'Not specified')}</strong></div></div>${quote.note?`<p class="muted"><strong>Customer message:</strong> ${escapeText(quote.note)}</p>`:''}`:`<p class="muted">Product subtotal: Rs ${escapeText(item.productSubtotal)}. Enter the courier/delivery charge before the customer can pay.</p>`;const actions=[canQuote?`<button class="success" data-action="outside-delivery-quote" data-id="${escapeText(item.id)}">${item.status==='quoted'?'Update Quote':'Quote Delivery & Send Payment Request'}</button>`:'',canReject?`<button class="danger" data-action="outside-delivery-reject" data-id="${escapeText(item.id)}">Reject</button>`:''].join('');return `<article class="card"><div class="order-heading"><div><small>Delivery request</small><h3>${escapeText(item.id)}</h3><span class="muted">${escapeText(item.createdAt||'')}</span></div><div class="order-heading-status">${statusBadge(item.status)}${item.quote?`<strong>Rs ${escapeText(item.quote.grandTotal)}</strong>`:''}</div></div><p><strong>${escapeText(item.productName)}</strong> · ${escapeText(item.size||'')} ${item.colourName?`· ${escapeText(item.colourName)}`:''} · Qty ${escapeText(item.quantity)}</p><p class="muted">Store: ${escapeText(item.storeName||item.storeId||'-')}</p><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong><span>${escapeText(address.phone||'-')}</span></div><div><small>Outside delivery address</small><strong>${escapeText(address.street||'-')}</strong><span>${escapeText([address.city,address.state,address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Linked order</small><strong>${escapeText(item.orderId||'Not paid yet')}</strong><span>${item.paidAt?`Paid ${escapeText(item.paidAt)}`:'Waiting for payment / quote'}</span></div></div>${quoteBlock}${item.rejectionReason?`<p class="error"><strong>Rejected:</strong> ${escapeText(item.rejectionReason)}</p>`:''}${actions?`<div class="actions">${actions}</div>`:''}</article>`;}).join('');
-  byId('content').innerHTML=`<h2>Outside Neemuch delivery requests</h2><p class="muted">Only products whose shop owner opted in appear here. Confirm the actual delivery charge, then the customer receives a secure payment action for product + delivery.</p>${adminFilterBar('Outside delivery request filters',controls,filtered.length,all.length)}<div class="grid">${cards||'<p>No outside-Neemuch delivery requests match the current search and filters.</p>'}</div>`;
+  const cards=visible.map(item=>{const address=item.address||{},quote=item.quote||{};const canQuote=['requested','quoted'].includes(item.status);const canReject=['requested','quoted'].includes(item.status);const quoteBlock=item.quote?`<div class="facts"><div class="fact"><small>Product subtotal</small><strong>Rs ${escapeText(quote.productSubtotal)}</strong></div><div class="fact"><small>Prepaid delivery</small><strong>Rs ${escapeText(quote.deliveryFee)}</strong></div><div class="fact"><small>Prepaid total</small><strong>Rs ${escapeText(quote.grandTotal)}</strong></div>${Number.isInteger(quote.codDeliveryFee)?`<div class="fact"><small>COD delivery</small><strong>Rs ${escapeText(quote.codDeliveryFee)}</strong></div><div class="fact"><small>COD total due at delivery</small><strong>Rs ${escapeText(quote.codGrandTotal)}</strong></div>`:""}<div class="fact"><small>${quote.codEstimatedDelivery?'Prepaid delivery estimate':'Delivery estimate'}</small><strong>${escapeText(quote.estimatedDelivery||'Not specified')}</strong></div>${quote.codEstimatedDelivery?`<div class="fact"><small>COD delivery estimate</small><strong>${escapeText(quote.codEstimatedDelivery)}</strong></div>`:''}</div>${quote.note?`<p class="muted"><strong>Customer message:</strong> ${escapeText(quote.note)}</p>`:''}`:`<p class="muted">Product subtotal: Rs ${escapeText(item.productSubtotal)}. Enter the courier/delivery charge before the customer can pay.</p>`;const actions=[canQuote?`<button class="success" data-action="outside-delivery-quote" data-id="${escapeText(item.id)}">${item.status==='quoted'?'Update Quote':'Quote Delivery & Send Payment Request'}</button>`:'',canReject?`<button class="danger" data-action="outside-delivery-reject" data-id="${escapeText(item.id)}">Reject</button>`:''].join('');return `<article class="card"><div class="order-heading"><div><small>Delivery request</small><h3>${escapeText(item.id)}</h3><span class="muted">${escapeText(item.createdAt||'')}</span></div><div class="order-heading-status">${statusBadge(item.status)}${item.quote?`<strong>Rs ${escapeText(item.quote.grandTotal)}</strong>`:''}</div></div><p><strong>${escapeText(item.productName)}</strong> · ${escapeText(item.size||'')} ${item.colourName?`· ${escapeText(item.colourName)}`:''} · Qty ${escapeText(item.quantity)}</p><p class="muted">Store: ${escapeText(item.storeName||item.storeId||'-')}</p><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong><span>${escapeText(address.phone||'-')}</span>${address.alternatePhone?`<span>Alt: ${escapeText(address.alternatePhone)}</span>`:''}${whatsAppContact(address.phone)}</div><div><small>Outside delivery address</small><strong>${escapeText(address.street||'-')}</strong><span>${escapeText([address.city,address.state,address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Linked order</small><strong>${escapeText(item.orderId||'Not paid yet')}</strong><span>${item.paidAt?`Paid ${escapeText(item.paidAt)}`:'Waiting for payment / quote'}</span></div></div>${quoteBlock}${item.rejectionReason?`<p class="error"><strong>Rejected:</strong> ${escapeText(item.rejectionReason)}</p>`:''}${actions?`<div class="actions">${actions}</div>`:''}</article>`;}).join('');
+  byId('content').innerHTML=`<h2>Outside Neemuch delivery requests</h2><p class="muted">Only products whose shop owner opted in appear here. Quote Prepaid Rs 100 and COD Rs 150, or enter custom Prepaid and COD delivery charges separately. You can give each a different delivery time. The customer chooses how to pay.</p>${adminFilterBar('Outside delivery request filters',controls,filtered.length,all.length)}<div class="grid">${cards||'<p>No outside-Neemuch delivery requests match the current search and filters.</p>'}</div>`;
+  const overview=document.createElement('p');overview.className='muted';
+  overview.textContent=`${all.filter(needsFollowup).length} requests need action · ${all.filter(overdue).length} older than 7 days`;
+  const followup=document.createElement('button');followup.className='secondary';followup.dataset.action='outside-delivery-followup';followup.textContent=outsideFollowupOnly?'Show All Requests':'Show Overdue Follow-ups';
+  byId('content').querySelector('h2').after(overview,followup);
+  const manageTeam=document.createElement('button');manageTeam.type='button';manageTeam.className='secondary';manageTeam.textContent='Manage Team Names';
+  manageTeam.disabled=!deliveryTeam;manageTeam.addEventListener('click',()=>editDeliveryTeam(manageTeam));followup.after(manageTeam);
+  if(!deliveryTeam){const warning=document.createElement('p');warning.className='error';warning.textContent='Team notes are unavailable right now. Delivery requests can still be handled.';manageTeam.after(warning);}
+  const nav=document.createElement('nav');nav.className='actions';nav.setAttribute('aria-label','Outside delivery pages');
+  const pageLabel=document.createElement('span');pageLabel.textContent=`Showing ${visible.length?((outsideDeliveryPage-1)*pageSize+1):0}–${(outsideDeliveryPage-1)*pageSize+visible.length} of ${filtered.length} · Page ${outsideDeliveryPage} of ${totalPages}`;
+  nav.appendChild(pageLabel);
+  for(const [label,page] of [['Previous',outsideDeliveryPage-1],['Next',outsideDeliveryPage+1]]){const button=document.createElement('button');button.className='secondary';button.dataset.action='outside-delivery-page';button.dataset.page=String(page);button.textContent=label;button.disabled=page<1||page>totalPages;nav.appendChild(button);}
+  byId('content').querySelector('.grid').before(nav);
+  byId('content').querySelectorAll('.grid > .card').forEach((card,index)=>{
+    const request=visible[index];
+    if(!request)return;
+    const team=deliveryNotesSections(request);
+    if(team){card.querySelector('.order-heading').after(team.attendance);}
+    addDeliveryProductLink(card,request);
+    let actions=card.querySelector('.actions');
+    if(!actions){actions=document.createElement('div');actions.className='actions';card.appendChild(actions);}
+    const linkedOrder=request.linkedOrder;
+    if(linkedOrder&&linkedOrder.status==='cancelled'){
+      const closed=document.createElement('div');closed.className='order-cancellation delivery-order-cancelled';
+      const title=document.createElement('strong');title.textContent=linkedOrder.paymentStatus==='refunded'?'Cancelled – refunded':'Linked order cancelled';
+      const note=document.createElement('span');note.textContent='Do not arrange delivery. Open the linked order for details.';
+      closed.append(title,note);card.querySelector('.order-heading').after(closed);
+    }
+    if(['quoted','payment_pending'].includes(request.status)&&request.quote){
+      const button=document.createElement('button');button.className='success';button.dataset.action='outside-delivery-external-payment';button.dataset.id=request.id;button.textContent='Verify Direct QR / Bank Payment';actions.appendChild(button);
+    }
+    if(request.orderId&&linkedOrder&&SHIPPABLE_ORDER_STATUSES.includes(linkedOrder.status)&&linkedOrder.paymentStatus!=='refunded'){
+      const button=document.createElement('button');button.className='secondary';button.dataset.action='edit-order-address';button.dataset.id=request.orderId;button.textContent='Edit Address';actions.appendChild(button);
+    }
+    if(request.orderId){
+      const button=document.createElement('button');button.className='secondary';button.dataset.action='outside-delivery-linked-order';button.dataset.id=request.orderId;button.textContent='Open Linked Order';actions.appendChild(button);
+    }
+    if(team){card.appendChild(team.comments);}
+  });
+}
+let deliveryTeam = null;
+const deliveryCommentDrafts = new Map();
+// saves still on their way: a card drawn again meanwhile must not allow the same comment to be sent twice
+const deliveryCommentPending = new Set();
+function deliveryCurrentNotes(requestId){return (window.__outsideDeliveryRequests||[]).find(item=>item.id===requestId)?.teamNotes||null;}
+// the card on screen is not the one that started the save (page change or reload): draw the list again
+function deliveryRedraw(node){if(!node.isConnected&&activeTab==='outside-delivery')renderOutsideDeliveryRequests(window.__outsideDeliveryRequests||[]);}
+function deliveryNoteTime(value){const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}):'';}
+function deliveryText(tag,text,className){const node=document.createElement(tag);node.textContent=text;if(className)node.className=className;return node;}
+function deliveryNotesSections(request){
+  const notes=request.teamNotes;
+  if(!deliveryTeam||!notes)return null;
+  const attendance=document.createElement('section');attendance.className='delivery-attendance';attendance.setAttribute('aria-label',`Attendance for ${request.id}`);
+  const section=document.createElement('section');section.className='delivery-notes';section.setAttribute('aria-label',`Comments on ${request.id}`);
+  const requestPath=`/api/admin/outside-delivery-requests/${encodeURIComponent(request.id)}`;
+
+  const attendeeLabel=document.createElement('label');attendeeLabel.textContent='Who is attending';
+  const select=document.createElement('select');select.dataset.deliveryAttendee=request.id;
+  const names=notes.attendee&&!deliveryTeam.includes(notes.attendee)?[...deliveryTeam,notes.attendee]:deliveryTeam;
+  select.appendChild(new Option('Not assigned',''));
+  for(const name of names)select.appendChild(new Option(name,name));
+  select.value=notes.attendee;
+  attendeeLabel.appendChild(select);
+  const attendeeInfo=deliveryText('small','','muted');
+  const showAttendeeInfo=()=>{attendeeInfo.textContent=notes.attendee?`Set by ${notes.attendeeUpdatedBy} on ${deliveryNoteTime(notes.attendeeUpdatedAt)}`:(deliveryTeam.length?'':'Add names with "Manage Team Names" first.');};
+  showAttendeeInfo();
+  // errors also appear on the card itself: the page message at the top is off screen far down a long list
+  const problemLine=()=>{const node=deliveryText('p','','error');node.setAttribute('role','alert');node.hidden=true;return node;};
+  const showProblem=(node,message)=>{node.textContent=message;node.hidden=!message;error(message);};
+  const attendeeProblem=problemLine();
+  select.addEventListener('change',async()=>{
+    select.disabled=true;showProblem(attendeeProblem,'');status('');
+    try{
+      const result=await api(`${requestPath}/attendee`,{method:'POST',body:JSON.stringify({attendee:select.value})});
+      Object.assign(notes,result.attendance);showAttendeeInfo();
+      const current=deliveryCurrentNotes(request.id);if(current&&current!==notes)Object.assign(current,result.attendance);
+      status(notes.attendee?`${notes.attendee} is now attending ${request.id}.`:`Nobody is assigned to ${request.id}.`);
+      deliveryRedraw(select);
+    }catch(cause){select.value=notes.attendee;showProblem(attendeeProblem,cause.message);}
+    finally{select.disabled=false;}
+  });
+
+  const list=document.createElement('div');
+  const showComments=()=>{
+    list.replaceChildren(...notes.comments.map(comment=>{
+      const item=document.createElement('p');
+      const body=deliveryText('span',comment.body);body.style.whiteSpace='pre-wrap';body.style.overflowWrap='anywhere';
+      item.append(deliveryText('strong',comment.author),deliveryText('small',` · ${deliveryNoteTime(comment.createdAt)}`,'muted'),document.createElement('br'),body);
+      return item;
+    }));
+    if(!notes.comments.length)list.appendChild(deliveryText('p','No comments yet.','muted'));
+  };
+  showComments();
+
+  const commentLabel=document.createElement('label');commentLabel.textContent='New comment';
+  const input=document.createElement('textarea');input.rows=2;input.maxLength=500;input.placeholder='Example: Called the customer, courier charge being checked';
+  input.value=deliveryCommentDrafts.get(request.id)||'';
+  input.addEventListener('input',()=>deliveryCommentDrafts.set(request.id,input.value));
+  commentLabel.appendChild(input);
+  const add=document.createElement('button');add.type='button';add.className='secondary';add.textContent='Add Comment';add.style.marginTop='10px';
+  const commentProblem=problemLine();
+  if(deliveryCommentPending.has(request.id)){add.disabled=true;input.readOnly=true;}
+  add.addEventListener('click',async()=>{
+    const text=input.value.trim();
+    showProblem(commentProblem,'');status('');
+    if(!text){showProblem(commentProblem,'Write a comment first.');input.focus();return;}
+    if(deliveryCommentPending.has(request.id))return;
+    deliveryCommentPending.add(request.id);add.disabled=true;input.readOnly=true;
+    let failure='';
+    try{
+      const result=await api(`${requestPath}/comments`,{method:'POST',body:JSON.stringify({comment:text})});
+      const current=deliveryCurrentNotes(request.id);
+      for(const target of new Set([notes,current]))if(target&&!target.comments.some(item=>item.id===result.comment.id))target.comments.push(result.comment);
+      showComments();input.value='';deliveryCommentDrafts.delete(request.id);
+      status(`Comment added to ${request.id}.`);
+    }catch(cause){failure=cause.message;showProblem(commentProblem,failure);}
+    finally{deliveryCommentPending.delete(request.id);add.disabled=false;input.readOnly=false;deliveryRedraw(add);}
+  });
+
+  attendance.append(attendeeLabel,attendeeInfo,attendeeProblem);
+  section.append(deliveryText('h4','Comments'),list,commentLabel,add,commentProblem);
+  return {attendance,comments:section};
+}
+async function editDeliveryTeam(button){
+  button.disabled=true;error('');status('');
+  try{
+    const savedNames=async()=>{const team=(await api('/api/admin/outside-delivery-requests')).team;if(!Array.isArray(team))throw new Error('Team notes are unavailable right now.');return team;};
+    // start from the names saved now, not from when this page was opened
+    let previous=await savedNames(),typed=previous.join('\n'),problem='';
+    for(;;){
+      const answer=formDialog('Team names for "Who is attending"',[
+        {name:'names',label:'One name per line',type:'textarea',maxLength:1300,value:typed,help:'Up to 30 names. Removing a name does not change requests already assigned to it.'},
+      ],'Save Names');
+      byId('admin-dialog-error').textContent=problem;
+      const values=await answer;
+      if(!values){await loadTab('outside-delivery');return;}
+      typed=String(values.names||'');
+      const names=typed.split(/\r?\n/).map(name=>name.trim()).filter(Boolean);
+      try{await api('/api/admin/delivery-team',{method:'POST',body:JSON.stringify({names,previous})});break;}
+      catch(cause){
+        // keep what was typed and say why; if someone else saved meanwhile, show their names
+        problem=cause.message;
+        const now=await savedNames();
+        if(JSON.stringify(now)!==JSON.stringify(previous)){previous=now;problem=`${cause.message} Saved now: ${now.join(', ')||'no names'}.`;}
+      }
+    }
+    await loadTab('outside-delivery');
+    status('Team names saved.');
+  }catch(cause){error(cause.message);}
+  finally{button.disabled=false;}
+}
+const STORY_VIDEO_MAX_BYTES=8*1024*1024;
+const STORY_MEDIA_ACCEPT='image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,video/mp4,video/webm';
+function storyIsVideo(file){return ['video/mp4','video/webm'].includes(String(file?.type||'').toLowerCase());}
+function storyTile(story){
+  const tile=document.createElement('div');tile.className='image-tile';
+  if(story.kind==='video'){const video=document.createElement('video');video.src=story.url;video.controls=true;video.muted=true;video.preload='metadata';video.playsInline=true;video.style.maxWidth='160px';video.style.maxHeight='220px';tile.appendChild(video);}
+  else{const image=document.createElement('img');image.src=story.url;image.alt=story.caption||'Story photo';image.loading='lazy';tile.appendChild(image);}
+  if(story.caption){const caption=document.createElement('span');caption.textContent=story.caption;tile.appendChild(caption);}
+  const remove=document.createElement('button');remove.type='button';remove.className='danger';remove.dataset.action='remove-story';remove.dataset.id=story.id;remove.textContent='Remove';tile.appendChild(remove);
+  return tile;
+}
+function storyGroup(root,title,note,items){
+  const card=document.createElement('article');card.className='card';
+  const heading=document.createElement('h3');heading.textContent=title;card.appendChild(heading);
+  if(note){const line=document.createElement('p');line.className='muted';line.textContent=note;card.appendChild(line);}
+  const tiles=document.createElement('div');tiles.className='image-tiles';
+  for(const story of items)tiles.appendChild(storyTile(story));
+  card.appendChild(tiles);root.appendChild(card);
+}
+function renderStories(data){
+  const stories=Array.isArray(data?.stories)?data.stories:[],products=Array.isArray(data?.products)?data.products:[];
+  const names=new Map(products.map(product=>[product.id,product]));
+  const root=byId('content');
+  root.innerHTML='<h2>Stories</h2><p class="muted">Stories you add here are not tied to a product. Every customer sees all of them, newest first, when they tap the round story icon above the WhatsApp button. Only administrators can add or remove stories. Photos are optimised automatically; videos must be MP4 or WebM, up to 8 MB (about 15-30 seconds). Up to 30 stories can be live at once.</p>';
+  const actions=document.createElement('div');actions.className='actions';
+  const add=document.createElement('button');add.className='success';add.dataset.action='add-story';add.textContent='Add Story';actions.appendChild(add);root.appendChild(actions);
+  const everyone=stories.filter(story=>!story.productId).reverse(),tied=new Map();
+  for(const story of stories){if(story.productId){if(!tied.has(story.productId))tied.set(story.productId,[]);tied.get(story.productId).push(story);}}
+  if(everyone.length)storyGroup(root,'Stories shown to everyone ('+everyone.length+' of 30)','',everyone);
+  else{const empty=document.createElement('p');empty.className='muted';empty.textContent='No stories yet. Choose Add Story to publish a photo or short video.';root.appendChild(empty);}
+  for(const [productId,items] of tied){
+    const product=names.get(productId);
+    storyGroup(root,product?product.name:'Product no longer published ('+productId+')',(product?.storeName?product.storeName+'. ':'')+'Earlier story for this product. It is also shown under the story icon while the product is published.',items);
+  }
+}
+async function addProductStory(){
+  const values=await formDialog('Add story',[
+    {name:'media',label:'Photo or short video',type:'file',accept:STORY_MEDIA_ACCEPT,required:true,help:'Photo (JPG, PNG, WebP, HEIC) or video (MP4 or WebM, up to 8 MB). Portrait 9:16 looks best. Every customer can see it.'},
+    {name:'caption',label:'Caption (optional)',type:'text',maxLength:120},
+  ],'Publish story');
+  if(!values)return false;
+  const file=values.media;
+  if(!(file instanceof File)||file.size<=0)throw new Error('Choose a photo or video.');
+  let upload;
+  if(storyIsVideo(file)){
+    if(file.size>STORY_VIDEO_MAX_BYTES)throw new Error('This video is larger than 8 MB. Trim or compress it, then try again.');
+    status(`Uploading ${file.name}...`);
+    upload={fileName:file.name.slice(0,120),contentType:file.type.toLowerCase(),dataBase64:await blobBase64(file)};
+  }else{
+    status(`Optimising ${file.name}...`);
+    upload=await adminImageUploadPayload(file,await prepareAdminProductImage(file));
+  }
+  await api('/api/admin/product-stories',{method:'POST',body:JSON.stringify({caption:String(values.caption||'').trim(),...upload})});
+  status('Story published. Customers can now watch it under the story icon.');
+  return true;
+}
+async function removeProductStory(storyId){
+  const answer=await formDialog('Remove story',[{name:'confirmation',label:'Type REMOVE to take this story down. Customers will no longer see it.',required:true}],'Remove story');
+  if(!answer)return false;
+  if(String(answer.confirmation||'').trim().toUpperCase()!=='REMOVE')throw new Error('Type REMOVE to remove the story.');
+  await api(`/api/admin/product-stories/${encodeURIComponent(storyId)}/remove`,{method:'POST',body:'{}'});
+  status('Story removed.');
+  return true;
+}
+function offerTime(seconds){return new Date(Number(seconds)*1000).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'});}
+function offerPushText(push){
+  if(!push||push.state==='none')return 'No notification sent';
+  if(push.state==='sending')return 'Sending to '+push.target+' device(s)...';
+  const extra=[];if(push.gone)extra.push(push.gone+' expired and removed');if(push.failed)extra.push(push.failed+' not delivered');
+  return (push.state==='failed'?'Stopped early. ':'')+'Sent to '+push.sent+' of '+push.target+' device(s)'+(extra.length?' ('+extra.join(', ')+')':'');
+}
+function offerFact(label,value){const fact=document.createElement('div');fact.className='fact';const small=document.createElement('small');small.textContent=label;const strong=document.createElement('strong');strong.textContent=value;fact.append(small,strong);return fact;}
+function renderOffers(data){
+  const offers=Array.isArray(data?.offers)?data.offers:[];
+  const root=byId('content');root.replaceChildren();
+  const heading=document.createElement('h2');heading.textContent='Offer pop-up';root.appendChild(heading);
+  const intro=document.createElement('p');intro.className='muted';
+  intro.textContent='Write one short offer. Customers who have the website open see it as a pop-up with a short chime, once per device, within about a minute. It is never shown on the cart or checkout pages. You can also send a notification to customers who chose "Get offer alerts"; they hear their own phone or computer notification sound, even when the website is closed. A new offer replaces the one showing now. Up to 4 notifications can be sent in 24 hours.';
+  root.appendChild(intro);
+  const facts=document.createElement('div');facts.className='facts';
+  facts.append(offerFact('Devices with offer alerts on',String(Number(data?.subscribers)||0)),offerFact('Notifications ready',data?.pushReady===true?'Yes':'No'));
+  root.appendChild(facts);
+  const actions=document.createElement('div');actions.className='actions';
+  const add=document.createElement('button');add.className='success';add.dataset.action='add-offer';add.textContent='New offer';actions.appendChild(add);root.appendChild(actions);
+  const showing=offers.find(offer=>offer.status==='showing');
+  const card=document.createElement('section');card.className='card';
+  if(showing){
+    const title=document.createElement('h3');title.textContent='Showing now: '+showing.title;card.appendChild(title);
+    const body=document.createElement('p');body.textContent=showing.body;card.appendChild(body);
+    const detail=document.createElement('p');detail.className='muted';
+    detail.textContent=(showing.link?'Opens '+showing.link+'. ':'No link. ')+(showing.sound?'Chime on. ':'Silent. ')+'Shown until '+offerTime(showing.endsAt)+'. '+offerPushText(showing.push)+'.';
+    card.appendChild(detail);
+    const stop=document.createElement('button');stop.className='danger';stop.dataset.action='stop-offer';stop.dataset.id=showing.id;stop.textContent='Stop showing';card.appendChild(stop);
+  }else{
+    const none=document.createElement('p');none.className='muted';none.textContent='No offer is showing. Customers see no pop-up.';card.appendChild(none);
+  }
+  root.appendChild(card);
+  if(!offers.length)return;
+  const table=document.createElement('table');
+  const head=document.createElement('thead');const headRow=document.createElement('tr');
+  for(const label of ['Created','Title','Status','Until','Notification']){const cell=document.createElement('th');cell.textContent=label;headRow.appendChild(cell);}
+  head.appendChild(headRow);table.appendChild(head);
+  const body=document.createElement('tbody');
+  for(const offer of offers){
+    const row=document.createElement('tr');
+    for(const text of [offerTime(offer.createdAt),offer.title,offer.status==='showing'?'Showing':offer.status==='stopped'?'Stopped':'Ended',offerTime(offer.endsAt),offerPushText(offer.push)]){const cell=document.createElement('td');cell.textContent=text;row.appendChild(cell);}
+    body.appendChild(row);
+  }
+  table.appendChild(body);root.appendChild(table);
+}
+async function publishOffer(){
+  const info=await api('/api/admin/offers');
+  const subscribers=Number(info.subscribers)||0;
+  const durations=(Array.isArray(info.durations)?info.durations:[24]).map(hours=>({value:String(hours),label:hours<24?hours+(hours===1?' hour':' hours'):(hours/24)+(hours===24?' day':' days')}));
+  const values=await formDialog('New offer',[
+    {name:'title',label:'Title (shown in bold)',type:'text',required:true,maxLength:60},
+    {name:'body',label:'Message',type:'textarea',required:true,maxLength:160,help:'One or two short lines, up to 160 characters.'},
+    {name:'link',label:'Page to open (optional)',type:'text',maxLength:200,placeholder:'/products',help:'A page on vibe4you.in, for example /products. Leave empty for no button.'},
+    {name:'hours',label:'Show for',type:'select',options:durations,value:'24'},
+    {name:'sound',label:'Chime when the pop-up appears',type:'select',options:[{value:'yes',label:'Yes'},{value:'no',label:'No, silent'}],value:'yes'},
+    {name:'sendPush',label:'Also send a notification',type:'select',options:[{value:'no',label:'No, pop-up only'},{value:'yes',label:'Yes, to '+subscribers+' device(s) that turned on offer alerts'}],value:'no',help:'A notification cannot be taken back once it is sent.'},
+  ],'Publish offer');
+  if(!values)return false;
+  const sendPush=values.sendPush==='yes';
+  if(sendPush){
+    const answer=await formDialog('Send notification',[{name:'confirmation',label:'This sends a notification to '+subscribers+' device(s) right now and cannot be taken back. Type SEND to continue.',required:true}],'Send now');
+    if(!answer)return false;
+    if(String(answer.confirmation||'').trim().toUpperCase()!=='SEND')throw new Error('Type SEND to send the notification.');
+  }
+  const result=await api('/api/admin/offers',{method:'POST',body:JSON.stringify({
+    title:String(values.title||'').trim(),body:String(values.body||'').trim(),link:String(values.link||'').trim(),
+    hours:Number(values.hours),sound:values.sound==='yes',sendPush,
+  })});
+  status('Offer published. Customers will see it within about a minute.'+(sendPush?(result.pushProblem?' The notification was NOT sent: '+result.pushProblem.message:' The notification is being sent to '+subscribers+' device(s).'):''));
+  return true;
 }
 function renderPaymentAlerts(items){
   const all=Array.isArray(items)?items:[]; const f=adminFilters['payment-alerts'];
@@ -850,4 +2067,470 @@ function renderAudit(items){
   byId('content').innerHTML=`<h2>Administrator audit</h2>${adminFilterBar('Audit filters',controls,filtered.length,all.length)}<table><thead><tr><th>Time</th><th>Action</th><th>Target</th><th>Result</th></tr></thead><tbody>${filtered.map(item=>`<tr><td>${escapeText(item.created_at)}</td><td>${escapeText(item.action)}</td><td>${escapeText(item.target_type)} ${escapeText(item.target_id)}</td><td>${escapeText(item.result)}</td></tr>`).join('')}</tbody></table>${filtered.length?'':'<p>No audit entries match the current search and filters.</p>'}`;
 }
 
+/* Month-end bills: attach the seller's bill to a delivered order and download the month's document pack.
+   Self-contained: reacts only to data-md-* attributes, never to the existing data-action handlers. */
+let monthEndMonth = '';
+/* "Show" filter. Kept in the page address (?show=), so a reload or a bookmark keeps the choice. */
+const MONTH_END_SHOW = {all:'All paid orders', delivered:'Delivered only', 'not-delivered':'Not delivered only'};
+function monthEndShow(){
+  const value=new URLSearchParams(location.search).get('show');
+  return Object.prototype.hasOwnProperty.call(MONTH_END_SHOW,value)?value:'all';
+}
+function monthEndRememberShow(value){
+  const url=new URL(location.href);
+  if(value==='all')url.searchParams.delete('show');else url.searchParams.set('show',value);
+  history.replaceState(null,'',url);
+}
+/* Hides rows rather than redrawing, so amounts typed but not saved yet are kept. */
+function monthEndApplyShow(){
+  const content=byId('content'),show=monthEndShow();
+  let visible=0;
+  content.querySelectorAll('tr[data-md-delivered]').forEach(row=>{
+    row.hidden=show!=='all'&&(row.dataset.mdDelivered==='yes')!==(show==='delivered');
+    if(!row.hidden)visible+=1;
+  });
+  const table=content.querySelector('.month-end-scroll'),empty=content.querySelector('[data-md-empty]');
+  if(table)table.hidden=!visible;
+  if(empty)empty.hidden=!table||visible>0;
+  content.querySelectorAll('[data-md-action="export"], [data-md-action="profit-csv"]').forEach(button=>{button.disabled=!visible;});
+}
+const MONTH_END_MAX_BYTES = 5 * 1024 * 1024;
+const MONTH_END_TYPES = {pdf:'application/pdf', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png'};
+function monthEndSize(bytes){const n=Number(bytes)||0;return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';}
+function monthEndNotice(message){const target=byId('app-status');if(target)target.textContent=message||'';}
+function monthEndType(file){
+  const extension=String(file.name||'').split('.').pop().toLowerCase();
+  const byName=MONTH_END_TYPES[extension];
+  return Object.values(MONTH_END_TYPES).includes(file.type)?file.type:byName||'';
+}
+function monthEndBase64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');
+    reader.onerror=()=>reject(new Error('The file could not be read.'));
+    reader.readAsDataURL(file);
+  });
+}
+async function monthEndDownload(path,filename,expectedPrefix){
+  const response=await fetch(path,{method:'GET',credentials:'include'});
+  if(!response.ok){
+    const payload=await response.json().catch(()=>({}));
+    throw new Error(payload.error||'Download failed.');
+  }
+  if(expectedPrefix&&!(response.headers.get('Content-Type')||'').toLowerCase().startsWith(expectedPrefix)){
+    throw new Error('The admin service did not return the expected file.');
+  }
+  const blobUrl=URL.createObjectURL(await response.blob());
+  const link=document.createElement('a');
+  link.href=blobUrl;link.download=filename;
+  document.body.appendChild(link);
+  try{link.click();}finally{link.remove();window.setTimeout(()=>URL.revokeObjectURL(blobUrl),30000);}
+}
+function monthEndBillRow(order,bill){
+  return `<li><button type="button" class="secondary" data-md-action="download-bill" data-order-id="${escapeText(order.orderId)}" data-bill-id="${escapeText(bill.id)}" data-file-name="${escapeText(bill.fileName)}">${escapeText(bill.fileName)}</button> <small>${escapeText(monthEndSize(bill.sizeBytes))}${bill.billNumber?' · bill '+escapeText(bill.billNumber):''}${bill.storeName?' · '+escapeText(bill.storeName):''}</small> <button type="button" class="secondary" data-md-action="void-bill" data-order-id="${escapeText(order.orderId)}" data-bill-id="${escapeText(bill.id)}">Remove</button></li>`;
+}
+/* Team note per listed order. Unsaved text survives redraws and is always shown beside the saved note. */
+const monthEndNoteDrafts=new Map(); // orderId -> {text, base: the saved note the typing started from}
+const monthEndNoteSaved=new Map(); // orderId -> the note as last read from the server
+function monthEndNoteState(orderId){
+  if(!monthEndNoteDrafts.has(orderId))return '';
+  const saved=monthEndNoteSaved.get(orderId)||'';
+  return saved?'Not saved. Saved note now: "'+saved+'"':'Not saved. No note is saved yet.';
+}
+function monthEndNoteCell(order){
+  const id=order.orderId,saved=order.note||'';
+  monthEndNoteSaved.set(id,saved);
+  if(monthEndNoteDrafts.get(id)?.text===saved)monthEndNoteDrafts.delete(id);
+  const draft=monthEndNoteDrafts.get(id);
+  return `<td><form class="month-end-note" data-md-note data-order-id="${escapeText(id)}"><small><strong>${escapeText(id)}</strong></small><textarea name="note" maxlength="500" rows="3" placeholder="Note" aria-label="Note for ${escapeText(id)}">${escapeText(draft?draft.text:saved)}</textarea><button type="submit" class="secondary">Save note</button><button type="button" class="secondary" data-md-note-discard${draft?'':' hidden'}>Discard typed text</button><small data-md-note-state role="status">${escapeText(monthEndNoteState(id))}</small></form></td>`;
+}
+function monthEndOrderRow(order,limits){
+  const stores=Array.isArray(order.stores)?order.stores:[];
+  const bills=Array.isArray(order.bills)?order.bills:[];
+  const storeChoice=stores.length>1?`<label>Store <select name="storeId" required><option value="">Choose store</option>${stores.map(store=>`<option value="${escapeText(store.storeId)}">${escapeText(store.storeName)}</option>`).join('')}</select></label> `:'';
+  const canAdd=bills.length<(limits.maxBillsPerOrder||5);
+  const form=canAdd?`<details><summary>Add seller bill</summary><form data-md-upload data-order-id="${escapeText(order.orderId)}"><label>File (PDF, JPG or PNG, up to 5 MB) <input type="file" name="file" accept="application/pdf,image/jpeg,image/png" required></label> ${storeChoice}<label>Bill number <input name="billNumber" maxlength="40" placeholder="optional"></label> <label>Note <input name="note" maxlength="200" placeholder="optional"></label> <button type="submit">Upload</button></form></details>`:'<small>Limit reached</small>';
+  const delivery=order.delivered
+    ?'<span class="status-badge tone-green">Delivered</span>'
+    :`<span class="status-badge tone-amber">Not delivered – ${escapeText(order.orderStatus)}</span>`;
+  const receipt=order.delivered
+    ?`<button type="button" class="secondary" data-md-action="download-receipt" data-order-id="${escapeText(order.orderId)}">Receipt</button>`
+    :'<small>After delivery</small>';
+  return `<tr data-md-delivered="${order.delivered?'yes':'no'}"><td><strong>${escapeText(order.orderId)}</strong></td><td>${escapeText(order.orderedDate)}</td><td>${order.delivered?escapeText(order.deliveredDate):'—'}</td><td>${delivery}</td><td>${escapeText(order.customerName||'-')}</td><td>${escapeText(stores.map(store=>store.storeName).join(', '))}${(order.noGstShopStores||[]).length?`<p class="gst-badge gst-missing"><strong>No-GST shop</strong>: ${escapeText(order.noGstShopStores.join(', '))}<br><small>No input GST can be claimed</small></p>`:''}</td><td>${escapeText(order.paymentLabel||'Not recorded')}</td><td>Rs ${escapeText(order.orderTotal)}</td><td>${receipt}</td><td>${bills.length?`<ul>${bills.map(bill=>monthEndBillRow(order,bill)).join('')}</ul>`:'<strong>Missing</strong>'}${form}</td>${monthEndNoteCell(order)}</tr>`;
+}
+async function renderMonthEnd(){
+  if(!monthEndMonth)monthEndMonth=billingMonth;
+  const data=await api('/api/admin/month-end?month='+encodeURIComponent(monthEndMonth));
+  const summary=data.summary||{};const limits=data.limits||{};
+  const orders=Array.isArray(data.orders)?data.orders:[];
+  byId('content').innerHTML=`<h2>Month-end bills</h2><p>Delivered orders are grouped by order date (IST, Asia/Kolkata), even if delivered in a later month. Attach the seller's bill, then download the selected order-month as one ZIP: order list, customer invoices and seller bills. This is a document archive, not a tax or accounting report.</p><label>Month <input type="month" data-md-month value="${escapeText(data.month||monthEndMonth)}"></label> <button type="button" data-md-action="export"${orders.length?'':' disabled'}>Download month-end ZIP</button><div class="facts"><div class="fact"><small>Delivered orders</small><strong>${escapeText(summary.orders||0)}</strong></div><div class="fact"><small>With seller bill</small><strong>${escapeText(summary.ordersWithSellerBill||0)}</strong></div><div class="fact"><small>Missing seller bill</small><strong>${escapeText(summary.ordersMissingSellerBill||0)}</strong></div><div class="fact"><small>Order value</small><strong>Rs ${escapeText(summary.orderTotal||'0.00')}</strong></div></div>${orders.length?`<table><thead><tr><th>Order</th><th>Ordered</th><th>Delivered</th><th>Customer</th><th>Store</th><th>Payment</th><th>Total</th><th>Customer invoice</th><th>Seller bills</th><th>Note</th></tr></thead><tbody>${orders.map(order=>monthEndOrderRow(order,limits)).join('')}</tbody></table>`:'<p>No delivered orders placed in this month (IST).</p>'}`;
+}
+byId('content').addEventListener('change', event => {
+  const control=event.target.closest?.('[data-md-month]');
+  if(!control)return;
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(control.value))return;
+  monthEndMonth=control.value;
+  loadTab('month-end');
+});
+byId('content').addEventListener('submit', async event => {
+  const form=event.target.closest?.('[data-md-upload]');
+  if(!form)return;
+  event.preventDefault();
+  error('');monthEndNotice('');
+  const button=form.querySelector('button[type="submit"]');
+  try{
+    const file=form.elements.file.files[0];
+    if(!file)throw new Error('Choose a file to upload.');
+    if(file.size<=0||file.size>MONTH_END_MAX_BYTES)throw new Error('The file must be between 1 byte and 5 MB.');
+    const contentType=monthEndType(file);
+    if(!contentType)throw new Error('Upload a PDF, JPG or PNG file.');
+    if(button)button.disabled=true;
+    monthEndNotice('Uploading…');
+    await api('/api/admin/orders/'+encodeURIComponent(form.dataset.orderId)+'/seller-bills',{method:'POST',body:JSON.stringify({
+      fileName:file.name,contentType,contentBase64:await monthEndBase64(file),
+      storeId:form.elements.storeId?form.elements.storeId.value:'',
+      billNumber:form.elements.billNumber.value,note:form.elements.note.value
+    })});
+    monthEndNotice('Seller bill uploaded.');
+    await renderMonthEnd();
+  }catch(failure){
+    error(failure.message);monthEndNotice('');
+    if(button)button.disabled=false;
+  }
+});
+byId('content').addEventListener('click', async event => {
+  const control=event.target.closest?.('[data-md-action]');
+  if(!control)return;
+  const action=control.dataset.mdAction;
+  error('');
+  try{
+    if(action==='export'){
+      control.disabled=true;monthEndNotice('Preparing the month-end ZIP… this can take a minute.');
+      try{await monthEndDownload('/api/admin/month-end/export?month='+encodeURIComponent(monthEndMonth)+'&show='+monthEndShow(),'vibe4you-month-end-'+monthEndMonth+'.zip','application/zip');}
+      finally{control.disabled=false;}
+      monthEndNotice('Month-end ZIP downloaded.');return;
+    }
+    if(action==='download-bill'){
+      await monthEndDownload('/api/admin/orders/'+encodeURIComponent(control.dataset.orderId)+'/seller-bills/'+encodeURIComponent(control.dataset.billId),control.dataset.fileName||'seller-bill','');
+      return;
+    }
+    if(action==='download-receipt'){await downloadOrderReceipt(control.dataset.orderId);return;}
+    if(action==='void-bill'){
+      const values=await formDialog('Remove seller bill',[
+        {name:'reason',label:'Reason for removal',required:true,minLength:3,maxLength:500},
+      ],'Remove Bill');
+      if(!values)return;
+      const reason=String(values.reason||'').trim();
+      if(reason.length<3)throw new Error('Enter a reason of at least 3 characters.');
+      await api('/api/admin/orders/'+encodeURIComponent(control.dataset.orderId)+'/seller-bills/'+encodeURIComponent(control.dataset.billId)+'/void',{method:'POST',body:JSON.stringify({reason})});
+      monthEndNotice('Seller bill removed (kept in the audit trail).');
+      await renderMonthEnd();
+    }
+  }catch(failure){error(failure.message);monthEndNotice('');}
+});
+
+/* R-OD2: seller totals and GST, kept separate from seller-bill documents. */
+function monthEndNoteShow(form, message) {
+  const id = form.dataset.orderId;
+  form.querySelector('[data-md-note-state]').textContent = message ?? monthEndNoteState(id);
+  form.querySelector('[data-md-note-discard]').hidden = !monthEndNoteDrafts.has(id);
+}
+byId('content').addEventListener('input', event => {
+  const form = event.target.closest?.('[data-md-note]');
+  if (!form) return;
+  const id = form.dataset.orderId;
+  const text = form.elements.note.value;
+  const saved = monthEndNoteSaved.get(id) || '';
+  if (text === saved) monthEndNoteDrafts.delete(id);
+  else monthEndNoteDrafts.set(id, { text, base: monthEndNoteDrafts.get(id)?.base ?? saved });
+  monthEndNoteShow(form);
+});
+byId('content').addEventListener('click', event => {
+  const form = event.target.closest?.('[data-md-note-discard]')?.closest('[data-md-note]');
+  if (!form) return;
+  monthEndNoteDrafts.delete(form.dataset.orderId);
+  form.elements.note.value = monthEndNoteSaved.get(form.dataset.orderId) || '';
+  monthEndNoteShow(form);
+});
+byId('content').addEventListener('submit', async event => {
+  const sent = event.target.closest?.('[data-md-note]');
+  if (!sent) return;
+  event.preventDefault();
+  error(''); monthEndNotice('');
+  const orderId = sent.dataset.orderId;
+  const note = sent.elements.note.value;
+  const draft = monthEndNoteDrafts.get(orderId);
+  const previous = draft ? draft.base : (monthEndNoteSaved.get(orderId) || '');
+  const button = sent.querySelector('button[type="submit"]');
+  // the table may have been redrawn while waiting
+  const current = () => byId('content').querySelector(`[data-md-note][data-order-id="${CSS.escape(orderId)}"]`) || sent;
+  button.disabled = true;
+  try {
+    const result = await api('/api/admin/orders/' + encodeURIComponent(orderId) + '/note', { method: 'POST', body: JSON.stringify({ note, previous }) });
+    monthEndNoteSaved.set(orderId, result.note);
+    const typed = monthEndNoteDrafts.get(orderId);
+    if (typed && typed.text !== note) typed.base = result.note;
+    else { monthEndNoteDrafts.delete(orderId); current().elements.note.value = result.note; }
+    monthEndNoteShow(current(), monthEndNoteDrafts.has(orderId) ? undefined : 'Saved.');
+    monthEndNotice('Note saved for ' + orderId + '.');
+  } catch (failure) {
+    // read the note as it is now, so a note changed elsewhere is seen before it can be replaced
+    try {
+      const latest = await api('/api/admin/month-end?month=' + encodeURIComponent(monthEndMonth));
+      const row = (latest.orders || []).find(item => item.orderId === orderId);
+      if (row) {
+        monthEndNoteSaved.set(orderId, row.note || '');
+        const text = current().elements.note.value;
+        if (text === (row.note || '')) monthEndNoteDrafts.delete(orderId);
+        else monthEndNoteDrafts.set(orderId, { text, base: row.note || '' });
+      }
+    } catch (ignored) { /* the first failure is the one to report */ }
+    monthEndNoteShow(current(), (failure.message + ' ' + monthEndNoteState(orderId)).trim());
+    error(failure.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+window.addEventListener('beforeunload', event => {
+  if (monthEndNoteDrafts.size) { event.preventDefault(); event.returnValue = ''; }
+});
+byId('logout').addEventListener('click', () => monthEndNoteDrafts.clear());
+function monthEndMoney(value) {
+  return value === null || value === undefined ? 'Pending' : 'Rs ' + escapeText(value);
+}
+function monthEndProfitRow(order, limits, index) {
+  const original = monthEndOrderRow(order, limits);
+  const totalCell = `<td>Rs ${escapeText(order.orderTotal)}</td>`;
+  const formId = 'md-profit-' + index;
+  const verified = order.customerGstStatus === 'verified';
+  const needs = '<strong class="gst-needs-verification">GST Verification Required</strong>';
+  const reasons = (order.customerGstReasons || []).map(reason => gstReasonText(reason)).join(' ');
+  const gstCell = verified
+    ? `<td>Rs ${escapeText(order.customerGst)} <small>(${escapeText(order.customerGstLabel)})</small></td>`
+    : `<td>${needs}${order.goodsGstVerified != null ? `<small>GST verified on the products: Rs ${escapeText(order.goodsGstVerified)}</small>` : ''}${reasons ? `<small>${escapeText(reasons)}</small>` : ''}</td>`;
+  const gstDependent = value => value === null || value === undefined ? (verified ? 'Pending' : needs) : 'Rs ' + escapeText(value);
+  const inputNote = order.inputGstLabel ? ` <small>(${escapeText(order.inputGstLabel)})</small>` : '';
+  const notCounted = '<td><small>Not in totals (not delivered)</small></td>';
+  const counted = cell => order.delivered ? cell : notCounted;
+  const supplier = `<td class="supplier-details">` +
+    `<input form="${formId}" name="supplierGstin" maxlength="15" autocapitalize="characters" placeholder="Supplier GSTIN" value="${escapeText(order.supplierGstin ?? '')}" aria-label="Supplier GSTIN for ${escapeText(order.orderId)}">` +
+    `<input form="${formId}" name="supplierInvoiceNo" maxlength="16" placeholder="Supplier invoice no." value="${escapeText(order.supplierInvoiceNo ?? '')}" aria-label="Supplier invoice number for ${escapeText(order.orderId)}">` +
+    `<input form="${formId}" type="date" name="supplierInvoiceDate" value="${escapeText(order.supplierInvoiceDate ?? '')}" aria-label="Supplier invoice date for ${escapeText(order.orderId)}"></td>`;
+  const financialCells =
+    `<td>Rs ${escapeText(order.orderTotal)}</td>` + counted(gstCell) +
+    `<td>${monthEndMoney(order.customerDeliveryCharge)}</td>` +
+    `<td><form id="${formId}" data-md-profit data-order-id="${escapeText(order.orderId)}"><input type="number" name="sellerTotal" min="0" max="99999999.99" step="0.01" inputmode="decimal" value="${escapeText(order.sellerTotal ?? '')}" placeholder="Seller total" aria-label="Seller total incl. GST for ${escapeText(order.orderId)}" required></form></td>` +
+    `<td><input type="number" form="${formId}" name="sellerGst" min="0" max="99999999.99" step="0.01" inputmode="decimal" value="${escapeText(order.sellerGst ?? '')}" placeholder="Seller GST" aria-label="Seller GST for ${escapeText(order.orderId)}" required></td>` +
+    supplier +
+    `<td><input type="number" form="${formId}" name="deliveryCost" min="0" max="99999999.99" step="0.01" inputmode="decimal" value="${escapeText(order.deliveryCost ?? '')}" placeholder="Delivery cost" aria-label="Delivery charge paid by us for ${escapeText(order.orderId)}"><button form="${formId}" type="submit" class="secondary">Save</button></td>` +
+    counted(`<td title="Seller GST counted only with a seller bill plus supplier GSTIN and invoice details">${monthEndMoney(order.inputGstEligible)}${inputNote}</td>`) +
+    counted(`<td title="Output GST minus eligible input GST">${gstDependent(order.netGst)}</td>`) +
+    counted(`<td title="(Customer total - customer GST) - (seller total - seller GST) - delivery cost">${gstDependent(order.profitBeforeGst)}</td>`) +
+    counted(`<td title="Customer total minus seller total minus our delivery cost">${monthEndMoney(order.profitWithGst)}</td>`) +
+    counted(`<td title="Profit including GST minus net GST">${gstDependent(order.profitAfterGst)}</td>`);
+  return original.replace(totalCell, financialCells);
+}
+function monthEndProfitSummary(value, complete, count, total) {
+  if (value === null || value === undefined) return `Pending (0/${total} orders)`;
+  return `${monthEndMoney(value)}${complete ? '' : ' (partial ' + count + '/' + total + ' orders)'}`;
+}
+renderMonthEnd = async function() {
+  if (!monthEndMonth) monthEndMonth = billingMonth;
+  const data = await api('/api/admin/month-end?month=' + encodeURIComponent(monthEndMonth));
+  const summary = data.summary || {};
+  const limits = data.limits || {};
+  const orders = Array.isArray(data.orders) ? data.orders : [];
+  const total = Number(summary.profitOrdersTotal || 0); // delivered orders only
+  const openCount = Number(summary.paidNotDelivered || 0);
+  byId('content').innerHTML =
+    '<h2>Month-end bills &amp; profit</h2>' +
+    '<p>Delivered orders, and paid orders not delivered yet, are listed by order date (IST, Asia/Kolkata), not delivery date. The cards and totals count delivered orders only; a paid order joins them once it is marked Delivered. Customer GST comes automatically from the GST you set in Shop Products (issued invoice first, then the checkout snapshot of the order, then the GST in force on the order date); it is never counted as zero when it cannot be verified. Seller totals and seller GST must be entered from actual supplier bills; both totals include GST. Seller GST counts as input credit only when a seller bill is attached and the supplier GSTIN, invoice number and date are recorded. Customer delivery charge is already included in Customer Total. Enter the delivery charge paid by Vibe4You, including zero when none. Other fees and expenses are excluded. Not a GST return.</p>' +
+    `<label>Month <input type="month" data-md-month value="${escapeText(data.month || monthEndMonth)}"></label> ` +
+    `<button type="button" data-md-action="export"${orders.length ? '' : ' disabled'}>Download month-end ZIP</button> ` +
+    `<button type="button" data-md-action="profit-csv"${orders.length ? '' : ' disabled'}>Download profit CSV</button> ` +
+    `<button type="button" data-md-action="ca-csv"${total ? '' : ' disabled'}>Download online payments for CA</button>` +
+    '<div class="facts">' +
+    `<div class="fact"><small>Delivered orders</small><strong>${escapeText(summary.orders || 0)}</strong></div>` +
+    `<div class="fact"><small>With seller bill</small><strong>${escapeText(summary.ordersWithSellerBill || 0)}</strong></div>` +
+    `<div class="fact"><small>Missing seller bill</small><strong>${escapeText(summary.ordersMissingSellerBill || 0)}</strong></div>` +
+    `<div class="fact"><small>Customer total</small><strong>${monthEndMoney(summary.orderTotal || '0.00')}</strong></div>` +
+    `<div class="fact"><small>Output GST (verified ${escapeText(summary.customerGstVerifiedOrders || 0)}/${escapeText(total)} orders)</small><strong>${monthEndMoney(summary.outputGst)}</strong></div>` +
+    `<div class="fact"><small>Input GST (eligible)</small><strong>${monthEndProfitSummary(summary.inputGstEligible, (summary.sellerTotalsEntered || 0) === total, summary.sellerTotalsEntered || 0, total)}</strong></div>` +
+    `<div class="fact"><small>Net GST (output - input)</small><strong>${monthEndProfitSummary(summary.netGst, (summary.netGstOrders || 0) === total, summary.netGstOrders || 0, total)}</strong></div>` +
+    `<div class="fact"><small>Month profit before GST</small><strong>${monthEndProfitSummary(summary.monthProfitBeforeGst, summary.profitBeforeGstComplete, summary.profitBeforeGstOrdersComplete || 0, total)}</strong></div>` +
+    `<div class="fact"><small>Month profit with GST</small><strong>${monthEndProfitSummary(summary.monthProfitWithGst, summary.profitWithGstComplete, summary.profitRowsComplete || 0, total)}</strong></div>` +
+    `<div class="fact"><small>Month profit after GST</small><strong>${monthEndProfitSummary(summary.monthProfitAfterGst, summary.profitAfterGstComplete, summary.afterGstOrdersComplete || 0, total)}</strong></div>` +
+    `<div class="fact"><small>Paid, not delivered</small><strong>${escapeText(openCount)} ${openCount === 1 ? 'order' : 'orders'} · Rs ${escapeText(summary.paidNotDeliveredTotal || '0.00')}</strong></div>` +
+    '</div>' +
+    ((summary.gstVerificationRequiredOrders || 0) ? `<p class="gst-banner"><strong>${escapeText(summary.gstVerificationRequiredOrders)} order(s) need GST verification.</strong> They are never counted as zero GST and are left out of the GST and profit-after-GST totals. Each row says what is missing, usually a product with no GST set: set its GST / HSN in Shop Products and this page updates by itself, past orders included. Delivery and try-at-home charges follow the GST rate of the products.</p>` : '') +
+    '<details class="month-end-formulas"><summary>How these figures are calculated</summary><ul>' + (Array.isArray(summary.formulas) ? summary.formulas.map(line => '<li>' + escapeText(line) + '</li>').join('') : '') + '</ul></details>' +
+    `<p><label>Show <select data-md-show>${Object.entries(MONTH_END_SHOW).map(([value, label]) => `<option value="${value}"${value === monthEndShow() ? ' selected' : ''}>${label}</option>`).join('')}</select></label></p>` +
+    (orders.length ?
+      '<p data-md-empty hidden>No orders match this filter in this month.</p>' +
+      '<div class="month-end-scroll"><table><thead><tr><th>Order</th><th>Ordered</th><th>Delivered</th><th>Delivery status</th><th>Customer</th><th>Store</th><th>Payment</th><th>Customer Total</th><th>Customer GST (Output)</th><th>Delivery charged to customer</th><th>Seller Total (enter)</th><th>Seller GST (enter)</th><th>Supplier GSTIN, invoice no. and date (needed to claim input GST)</th><th>Delivery charged to us (enter)</th><th>Input GST (eligible)</th><th>Net GST</th><th>Profit before GST</th><th>Profit (incl. GST)</th><th>Profit after GST</th><th>Customer invoice</th><th>Seller bills</th><th>Note</th></tr></thead><tbody>' +
+      orders.map((order, index) => monthEndProfitRow(order, limits, index)).join('') +
+      '</tbody></table></div>' :
+      '<p>No delivered or paid orders placed in this month (IST).</p>');
+  monthEndApplyShow();
+};
+byId('content').addEventListener('change', event => {
+  const control = event.target.closest?.('[data-md-show]');
+  if (!control) return;
+  monthEndRememberShow(control.value);
+  monthEndApplyShow();
+});
+byId('content').addEventListener('submit', async event => {
+  const form = event.target.closest?.('[data-md-profit]');
+  if (!form) return;
+  event.preventDefault();
+  error(''); monthEndNotice('');
+  const button = form.querySelector('button[type="submit"]') ||
+    byId('content').querySelector(`button[form="${form.id}"][type="submit"]`);
+  try {
+    const sellerTotal = String(form.elements.sellerTotal.value).trim();
+    const sellerGst = String(form.elements.sellerGst.value).trim();
+    const deliveryCost = String(form.elements.deliveryCost.value).trim();
+    const amount = /^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/;
+    if (!amount.test(sellerTotal) || !amount.test(sellerGst)) throw new Error('Enter both seller amounts with up to two decimals.');
+    if (deliveryCost && !amount.test(deliveryCost)) throw new Error('Enter a delivery cost with up to two decimals.');
+    if (Math.round(Number(sellerGst) * 100) > Math.round(Number(sellerTotal) * 100)) throw new Error('Seller GST cannot exceed the seller total.');
+    const supplierGstin = String(form.elements.supplierGstin.value).trim().toUpperCase();
+    const supplierInvoiceNo = String(form.elements.supplierInvoiceNo.value).trim();
+    const supplierInvoiceDate = String(form.elements.supplierInvoiceDate.value).trim();
+    if (supplierGstin || supplierInvoiceNo || supplierInvoiceDate) {
+      if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(supplierGstin)) throw new Error('Enter the supplier\u2019s 15-character GSTIN, or clear all three supplier fields.');
+      if (!supplierInvoiceNo || !supplierInvoiceDate) throw new Error('Enter the supplier invoice number and date together with the GSTIN.');
+    }
+    if (button) button.disabled = true;
+    await api('/api/admin/orders/' + encodeURIComponent(form.dataset.orderId) + '/profit', {
+      method: 'POST', body: JSON.stringify({ sellerTotal, sellerGst, deliveryCost, supplierGstin, supplierInvoiceNo, supplierInvoiceDate })
+    });
+    await renderMonthEnd();
+    monthEndNotice('Seller amounts saved.');
+  } catch (failure) {
+    error(failure.message); monthEndNotice('');
+    if (button) button.disabled = false;
+  }
+});
+byId('content').addEventListener('click', async event => {
+  const control = event.target.closest?.('[data-md-action="profit-csv"]');
+  if (!control) return;
+  error(''); control.disabled = true;
+  try {
+    await monthEndDownload('/api/admin/month-end/profit-export?month=' + encodeURIComponent(monthEndMonth) + '&show=' + monthEndShow(),
+      'vibe4you-month-profit-' + monthEndMonth + '.csv', 'text/csv');
+    monthEndNotice('Profit CSV downloaded.');
+  } catch (failure) {
+    error(failure.message);
+  } finally {
+    control.disabled = false;
+  }
+});
+
+byId('content').addEventListener('click', async event => {
+  const control = event.target.closest?.('[data-md-action="ca-csv"]');
+  if (!control) return;
+  error(''); control.disabled = true;
+  try {
+    await monthEndDownload('/api/admin/month-end/ca-export?month=' + encodeURIComponent(monthEndMonth),
+      'vibe4you-online-payments-' + monthEndMonth + '.csv', 'text/csv');
+    monthEndNotice('Online payments file for the CA downloaded.');
+  } catch (failure) {
+    error(failure.message);
+  } finally {
+    control.disabled = false;
+  }
+});
+
 api('/api/admin/me').then(result=>{csrfToken=result.csrfToken;showApp(result.admin);}).catch(showLogin);
+
+// Partner spending ledger. Bills stay behind the existing admin session.
+let budgetMonth = '';
+const budgetMoney = paise => new Intl.NumberFormat('en-IN', {style:'currency',currency:'INR'}).format(paise/100);
+function budgetToday(){
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(p=>[p.type,p.value]));
+  return parts.year+'-'+parts.month+'-'+parts.day;
+}
+function budgetReadBill(file){
+  return new Promise((resolve,reject)=>{
+    if (!file) return resolve(null);
+    if(file.size>5*1024*1024) return reject(new Error('Bill must be at most 5 MB.'));
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(',',2)[1]);
+    reader.onerror=()=>reject(new Error('Could not read bill.'));
+    reader.readAsDataURL(file);
+  });
+}
+async function renderPartnerBudget(){
+  const requestedMonth=budgetMonth;
+  const data=await api('/api/admin/partner-budget?month='+encodeURIComponent(requestedMonth));
+  if(activeTab!=='budget'||budgetMonth!==requestedMonth)return;
+  const options=Object.entries(data.partners).map(([key,label])=>'<option value="'+escapeText(key)+'">'+escapeText(label)+'</option>').join('');
+  const categories=data.categories.map(label=>'<option>'+escapeText(label)+'</option>').join('');
+  const cards=Object.entries(data.partners).map(([key,label])=>'<div class="fact"><small>'+escapeText(label)+' paid</small><strong>'+budgetMoney(data.partnerTotals[key]||0)+'</strong></div>').join('');
+  const billLink=item=>'<a href="/api/admin/partner-budget/'+encodeURIComponent(item.id)+'/bill" target="_blank" rel="noopener">View bill</a>';
+  const rows=data.expenses.map(item=>'<tr><td>'+escapeText(item.expense_date)+'</td><td>'+escapeText(data.partners[item.partner])+'</td><td>'+escapeText(item.category)+'</td><td>'+escapeText(item.description)+'</td><td>'+budgetMoney(item.amount_paise)+'</td><td>'+(item.bill_type?billLink(item):'No bill')+'</td><td><button type="button" data-budget-edit="'+escapeText(item.id)+'">Edit</button> <button type="button" class="danger" data-budget-delete="'+escapeText(item.id)+'">Delete</button></td></tr>').join('');
+  byId('content').innerHTML='<h2>Budget &amp; partner expenses</h2><p>Track actual business costs paid by each partner. These figures are spending records, not ownership shares or settlements.</p><label>Filter by month <input id="budget-month" type="month" value="'+escapeText(budgetMonth)+'"></label> <button type="button" id="budget-all">All time</button><div class="facts"><div class="fact"><small>Total business spending</small><strong>'+budgetMoney(data.totalPaise)+'</strong><small>'+data.count+' expenses</small></div>'+cards+'</div><div class="card"><h3 id="budget-form-title">Add expense</h3><form id="budget-form" aria-labelledby="budget-form-title"><label>Paid by <select name="partner" required><option value="">Choose partner</option>'+options+'</select></label><label>Expense date <input name="date" type="date" required value="'+budgetToday()+'" max="'+budgetToday()+'"></label><label>Category <select name="category" required><option value="">Select category</option>'+categories+'</select></label><label>Amount (INR) <input name="amount" type="number" min="0.01" max="999999999.99" step="0.01" required placeholder="0.00"></label><label>Expense description <textarea name="description" required maxlength="500" rows="2" placeholder="What was the money spent on?"></textarea></label><div id="budget-current-bill"></div><div id="budget-remove-bill" hidden><label class="bulk-select"><input name="removeBill" type="checkbox"> Remove current bill</label></div><label><span id="budget-bill-label">Upload bill (optional, up to 5 MB)</span> <input name="bill" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"></label><button type="submit">Save expense</button> <button type="button" id="budget-cancel-edit" hidden>Cancel edit</button><p id="budget-notice" role="status"></p></form></div><h3>Expense history</h3><p id="budget-history-notice" role="status"></p>'+(data.count>data.expenses.length?'<p>Showing the newest 500 records. Filter by month to view older records.</p>':'')+(rows?'<div class="month-end-scroll"><table><thead><tr><th>Date</th><th>Paid by</th><th>Category</th><th>Description</th><th>Amount</th><th>Bill</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<p>No expenses recorded for this period.</p>');
+  // admin.css widens every .month-end-scroll table to 3000px for Month-end Bills; this table must fit the screen.
+  const historyTable=byId('content').querySelector('.month-end-scroll table');
+  if(historyTable)historyTable.style.minWidth='0';
+  byId('budget-month').addEventListener('change',e=>{budgetMonth=e.target.value;loadTab('budget');});
+  byId('budget-all').addEventListener('click',()=>{budgetMonth='';loadTab('budget');});
+  const form=byId('budget-form');
+  let requestId=crypto.randomUUID();
+  let editing=null;
+  let busy=false;
+  const setBusy=value=>{
+    busy=value;
+    byId('content').querySelectorAll('button, #budget-month').forEach(control=>{control.disabled=value;});
+  };
+  byId('budget-cancel-edit').addEventListener('click',()=>{if(!busy)loadTab('budget');});
+  byId('content').querySelectorAll('[data-budget-edit]').forEach(button=>button.addEventListener('click',()=>{
+    if(busy)return;
+    editing=data.expenses.find(item=>item.id===button.dataset.budgetEdit);
+    form.reset();
+    for(const [name,value] of Object.entries({partner:editing.partner,date:editing.expense_date,category:editing.category,amount:(editing.amount_paise/100).toFixed(2),description:editing.description}))form.elements[name].value=value;
+    byId('budget-form-title').textContent='Edit expense';
+    form.querySelector('button[type=submit]').textContent='Save changes';
+    byId('budget-cancel-edit').hidden=false;
+    byId('budget-current-bill').innerHTML=editing.bill_type?billLink(editing):'No bill attached. Upload one below.';
+    byId('budget-remove-bill').hidden=!editing.bill_type;
+    byId('budget-bill-label').textContent=editing.bill_type?'Replace bill (optional, up to 5 MB)':'Upload bill (optional, up to 5 MB)';
+    byId('budget-notice').textContent='';
+    form.scrollIntoView({behavior:'smooth',block:'start'});
+    form.elements.partner.focus({preventScroll:true});
+  }));
+  form.elements.bill.addEventListener('change',()=>{if(form.elements.bill.files.length)form.elements.removeBill.checked=false;});
+  form.elements.removeBill.addEventListener('change',()=>{if(form.elements.removeBill.checked)form.elements.bill.value='';});
+  byId('content').querySelectorAll('[data-budget-delete]').forEach(button=>button.addEventListener('click',async()=>{
+    if(busy)return;
+    const item=data.expenses.find(expense=>expense.id===button.dataset.budgetDelete);
+    setBusy(true);
+    const approved=await formDialog('Delete this '+budgetMoney(item.amount_paise)+' expense from '+item.expense_date+"? This can't be undone.",[],'Delete expense');
+    if(!approved){setBusy(false);return;}
+    const notice=byId('budget-history-notice');
+    notice.textContent='Deleting expense...';
+    try{
+      await api('/api/admin/partner-budget/'+encodeURIComponent(item.id),{method:'DELETE',body:JSON.stringify({revision:item.revision})});
+      if(activeTab==='budget'&&form.isConnected)await loadTab('budget');
+    }catch(cause){notice.textContent=cause.message;setBusy(false);}
+  }));
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    if(busy)return;
+    setBusy(true);
+    const notice=byId('budget-notice');
+    notice.textContent='Saving expense...';
+    try{
+      const values=new FormData(form);
+      const amount=String(values.get('amount'));
+      const file=values.get('bill');
+      const payload={partner:values.get('partner'),date:values.get('date'),category:values.get('category'),description:values.get('description'),amount,bill:await budgetReadBill(file&&file.size?file:null)};
+      if(editing){payload.revision=editing.revision;payload.removeBill=values.get('removeBill')==='on';}
+      else payload.requestId=requestId;
+      await api('/api/admin/partner-budget'+(editing?'/'+encodeURIComponent(editing.id):''),{method:editing?'PATCH':'POST',body:JSON.stringify(payload)});
+      if(activeTab==='budget' && form.isConnected){if(!editing)budgetMonth='';await loadTab('budget');}
+    }catch(cause){notice.textContent=cause.message;setBusy(false);}
+  });
+}
+

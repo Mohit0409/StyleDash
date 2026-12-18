@@ -82,26 +82,22 @@ def clean_text(value: Any, label: str, minimum: int, maximum: int) -> str:
 INDIA_MOBILE_PATTERN = re.compile(r"^[6-9]\d{9}$")
 
 
-def normalize_indian_phone(value: Any) -> str:
-    """Normalize an Indian mobile number to E.164 (+91XXXXXXXXXX).
+def normalize_phone(value: Any) -> str:
+    try:
+        from report_manual_order_accounts import normalize_phone as canonical_phone
+    except ModuleNotFoundError:
+        from scripts.report_manual_order_accounts import normalize_phone as canonical_phone
+    try:
+        return canonical_phone(value)
+    except ValueError:
+        raise SecurityError(400, "Enter a valid phone number.", "invalid_phone") from None
 
-    Only well-known prefixes are stripped explicitly (never a blind digit
-    strip) so malformed numbers are rejected rather than silently coerced.
-    """
-    if not isinstance(value, str):
+
+def normalize_indian_phone(value: Any) -> str:
+    normalized = normalize_phone(value)
+    if not normalized.startswith("+91") or not INDIA_MOBILE_PATTERN.fullmatch(normalized[3:]):
         raise SecurityError(400, "Enter a valid Indian mobile number.", "invalid_phone")
-    condensed = re.sub(r"[\s\-()]", "", value.strip())
-    if condensed.startswith("+91"):
-        digits = condensed[3:]
-    elif condensed.startswith("91") and len(condensed) == 12:
-        digits = condensed[2:]
-    elif condensed.startswith("0") and len(condensed) == 11:
-        digits = condensed[1:]
-    else:
-        digits = condensed
-    if not INDIA_MOBILE_PATTERN.fullmatch(digits):
-        raise SecurityError(400, "Enter a valid Indian mobile number.", "invalid_phone")
-    return f"+91{digits}"
+    return normalized
 
 
 def firebase_sign_in_provider(claims: dict[str, Any]) -> str:
@@ -535,11 +531,11 @@ class SecurityStore:
 
     @staticmethod
     def cookie(raw_session: str, max_age: int = CUSTOMER_ABSOLUTE_HOURS * 3600) -> str:
-        return f"{COOKIE_NAME}={raw_session}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=None; Partitioned"
+        return f"{COOKIE_NAME}={raw_session}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Lax"
 
     @staticmethod
     def clear_cookie() -> str:
-        return f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned"
+        return f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
 
     @staticmethod
     def _require_current_terms(payload: dict[str, Any]) -> None:
@@ -1307,7 +1303,7 @@ class SecurityStore:
                 cleaned_addresses.append({
                     "id": "addr_" + secrets.token_hex(12),
                     "name": clean_text(address.get("name"), "name", 2, 80),
-                    "phone": clean_text(address.get("phone"), "phone", 10, 20),
+                    "phone": normalize_phone(address.get("phone")),
                     "street": clean_text(address.get("street"), "street", 5, 200),
                     "city": clean_text(address.get("city"), "city", 2, 80),
                     "state": clean_text(address.get("state", "Madhya Pradesh"), "state", 2, 80),

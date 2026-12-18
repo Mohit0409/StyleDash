@@ -38,6 +38,11 @@ try:
 except ModuleNotFoundError:  # Repository test import path.
     from scripts.store_categories import STORE_CATEGORIES
 
+try:
+    import shop_gst
+except ModuleNotFoundError:  # Repository test import path.
+    from scripts import shop_gst
+
 
 APPLICATION_STATUSES = (
     "DRAFT",
@@ -69,6 +74,7 @@ APPLICATION_ADMIN_TRANSITIONS = {
     "APPROVED": {"ACTIVE"},
     "ACTIVE": {"SUSPENDED"},
     "SUSPENDED": {"ACTIVE"},
+    "REJECTED": {"UNDER_REVIEW"},  # Reopen a rejected vendor in admin review.
 }
 PRODUCT_ADMIN_TRANSITIONS = {
     "SUBMITTED": {"UNDER_REVIEW"},
@@ -119,18 +125,25 @@ PRODUCT_MEDIA_PATH_PATTERN = re.compile(r"^/media/product-images/[0-9a-f]{32}\.(
 EXCHANGE_WINDOW_DAYS = 2
 
 
-def _commission_rate_basis_points(price_paise: int) -> int:
-    """Customer-paid commission; this rate must never be exposed publicly."""
-    if price_paise < 50_000:
-        return 1_000
-    if price_paise <= 100_000:
-        return 800
-    return 600
+DEFAULT_PRODUCT_COMMISSION_BPS = 500  # 5%; private administration only.
 
 
-def _customer_price_paise(price_paise: int) -> int:
-    rate = _commission_rate_basis_points(price_paise)
+def _commission_rate_basis_points(price_paise: int, override_bps: int | None = None) -> int:
+    """Return the default or admin-selected product commission (never public)."""
+    return DEFAULT_PRODUCT_COMMISSION_BPS if override_bps is None else override_bps
+
+
+def _customer_price_paise(price_paise: int, override_bps: int | None = None) -> int:
+    rate = _commission_rate_basis_points(price_paise, override_bps)
     return price_paise + ((price_paise * rate + 5_000) // 10_000)
+
+
+def _row_commission_override(row: sqlite3.Row) -> int | None:
+    return row["commission_override_bps"] if "commission_override_bps" in row.keys() else None
+
+
+def _row_customer_price_paise(row: sqlite3.Row) -> int:
+    return _customer_price_paise(row["price_paise"], _row_commission_override(row))
 
 
 _SIMILAR_GENERIC_TAGS = {"local-shop"}
@@ -294,6 +307,8 @@ class ShopWorkflow:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        # Set by the payment service: where the approved GST rates live.
+        self.tax_registry_path: Path | None = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._migrate()
 
@@ -332,6 +347,15 @@ class ShopWorkflow:
             self._migrate_product_exchange(db)
             self._migrate_product_change_summaries(db)
             self._migrate_catalog_version(db)
+            self._migrate_product_commission(db)
+            self._migrate_shop_gst(db)
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS admin_removed_shop_products(
+                    product_id TEXT PRIMARY KEY REFERENCES shop_product_submissions(id),
+                    removed_by TEXT NOT NULL,
+                    removed_at TEXT NOT NULL
+                )"""
+            )
             integrity = [row[0] for row in db.execute("PRAGMA integrity_check").fetchall()]
             if integrity != ["ok"]:
                 raise RuntimeError("Shop migration failed SQLite integrity validation")
@@ -771,13 +795,89 @@ class ShopWorkflow:
             db.rollback()
             raise
 
-    def catalog_version(self) -> int:
-        """Monotonic counter bumped by every catalogue-affecting DB write."""
+    def catalog_version(self) -> int | tuple:
+        """Changes with every catalogue-affecting write; callers only compare it for equality.
+
+        While a shop sells at GST-inclusive prices, a saved GST rate (or a new day) changes it too.
+        """
         with self.connect() as db:
             row = db.execute(
                 "SELECT value FROM shop_catalog_meta WHERE key='product_version'"
             ).fetchone()
-        return int(row[0]) if row else 0
+            gst_priced = db.execute(
+                "SELECT 1 FROM vendor_applications WHERE gst_status='not_registered' "
+                "AND gst_pricing_applied_at IS NOT NULL LIMIT 1"
+            ).fetchone()
+        version = int(row[0]) if row else 0
+        if gst_priced is None:
+            return version
+        return (version, shop_gst.registry_signature(self.tax_registry_path), self._gst_read_failure)
+
+    _gst_read_failure = 0
+
+    def _gst_rates(self) -> "shop_gst.RateBook":
+        return shop_gst.RateBook(self.tax_registry_path, self._note_gst_read_failure)
+
+    def _note_gst_read_failure(self) -> None:
+        self._gst_read_failure = next(shop_gst.READ_FAILURES)
+
+    @staticmethod
+    def _migrate_shop_gst(db: sqlite3.Connection) -> None:
+        """Private GST label per shop; every existing shop starts as "unknown" (no price change)."""
+        now = iso(utc_now())
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(vendor_applications)"
+            ).fetchall()}
+            if "gst_status" not in columns:
+                db.execute(
+                    "ALTER TABLE vendor_applications ADD COLUMN gst_status TEXT NOT NULL "
+                    "DEFAULT 'unknown' CHECK(gst_status IN ('unknown','registered','not_registered'))"
+                )
+            if "gstin" not in columns:
+                db.execute("ALTER TABLE vendor_applications ADD COLUMN gstin TEXT")
+            if "gst_pricing_applied_at" not in columns:
+                db.execute("ALTER TABLE vendor_applications ADD COLUMN gst_pricing_applied_at TEXT")
+            if db.execute(
+                "SELECT 1 FROM shop_schema_migrations WHERE version=12"
+            ).fetchone() is None:
+                db.execute(
+                    "INSERT INTO shop_schema_migrations(version,applied_at) VALUES(12,?)",
+                    (now,),
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    @staticmethod
+    def _migrate_product_commission(db: sqlite3.Connection) -> None:
+        """Add a private, optional per-product rate; existing products inherit 5%."""
+        now = iso(utc_now())
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(shop_product_submissions)"
+            ).fetchall()}
+            if "commission_override_bps" not in columns:
+                db.execute(
+                    "ALTER TABLE shop_product_submissions ADD COLUMN "
+                    "commission_override_bps INTEGER "
+                    "CHECK(commission_override_bps IS NULL OR "
+                    "(commission_override_bps BETWEEN 0 AND 10000))"
+                )
+            if db.execute(
+                "SELECT 1 FROM shop_schema_migrations WHERE version=11"
+            ).fetchone() is None:
+                db.execute(
+                    "INSERT INTO shop_schema_migrations(version,applied_at) VALUES(11,?)",
+                    (now,),
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
     @staticmethod
     def _application_payload(
@@ -891,6 +991,9 @@ class ShopWorkflow:
                     "reviewedAt": row["reviewed_at"],
                     "suspensionReason": row["suspension_reason"],
                     "suspendedAt": row["suspended_at"],
+                    "gstStatus": row["gst_status"],
+                    "gstin": row["gstin"],
+                    "gstPricingAppliedAt": row["gst_pricing_applied_at"],
                 }
             )
         return result
@@ -1163,6 +1266,131 @@ class ShopWorkflow:
             row = db.execute("SELECT * FROM vendor_applications WHERE id=?", (application_id,)).fetchone()
         return self._serialize_application(row, admin=True)
 
+    # ---- shop GST label (private to administrators) -----------------------
+    def admin_set_shop_gst(self, admin_id: str, application_id: str, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict) or "gstStatus" not in payload or set(payload) - {"gstStatus", "gstin"}:
+            raise SecurityError(400, "Send the GST status and, if registered, the GSTIN.", "invalid_shop_gst")
+        status = payload["gstStatus"]
+        if status not in shop_gst.STATUSES:
+            raise SecurityError(400, "Choose a valid GST status.", "invalid_shop_gst")
+        raw = payload.get("gstin")
+        if raw is not None and not isinstance(raw, str):
+            raise SecurityError(400, "Enter a valid 15-character GSTIN.", "invalid_gstin")
+        gstin = (raw or "").strip().upper() or None
+        if gstin is not None and not shop_gst.GSTIN_PATTERN.fullmatch(gstin):
+            raise SecurityError(400, "Enter a valid 15-character GSTIN.", "invalid_gstin")
+        if gstin is not None and status == shop_gst.NOT_REGISTERED:
+            raise SecurityError(400, "A shop without GST registration has no GSTIN. Clear it or choose Registered.",
+                                "invalid_shop_gst")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_admin(db, admin_id)
+            current = db.execute("SELECT * FROM vendor_applications WHERE id=?", (application_id,)).fetchone()
+            if current is None:
+                db.rollback()
+                raise SecurityError(404, "Shop application not found.", "vendor_application_not_found")
+            applied = current["gst_pricing_applied_at"] if status == shop_gst.NOT_REGISTERED else None
+            before = {"gstStatus": current["gst_status"], "gstin": current["gstin"],
+                      "gstPricingAppliedAt": current["gst_pricing_applied_at"]}
+            after = {"gstStatus": status, "gstin": gstin, "gstPricingAppliedAt": applied}
+            if before != after:
+                db.execute(
+                    "UPDATE vendor_applications SET gst_status=?,gstin=?,gst_pricing_applied_at=? WHERE id=?",
+                    (status, gstin, applied, application_id),
+                )
+                self._audit_if_available(db, admin_id, "shop_gst_updated", "shop_application", application_id,
+                                         {"from": before, "to": after})
+            db.commit()
+            row = db.execute("SELECT * FROM vendor_applications WHERE id=?", (application_id,)).fetchone()
+        return self._serialize_application(row, admin=True)
+
+    def _shop_gst_preview_rows(self, db: sqlite3.Connection, application_id: str) -> list[dict[str, Any]]:
+        rows = db.execute(
+            "SELECT * FROM shop_product_submissions p WHERE p.application_id=? AND NOT EXISTS "
+            "(SELECT 1 FROM admin_removed_shop_products r WHERE r.product_id=p.id) ORDER BY p.name,p.id",
+            (application_id,),
+        ).fetchall()
+        rates = self._gst_rates()
+        result = []
+        for row in rows:
+            entry = shop_gst.preview_row(row, _row_customer_price_paise(row), rates.rate(row["id"]))
+            options = [
+                " ".join(part for part in (item.get("colourName"), item.get("size")) if part)
+                for item in _row_variants(row) if item.get("active", True)
+            ]
+            result.append({"productId": row["id"], "name": row["name"], "status": row["status"],
+                           "options": options, **entry})
+        if rows and not rates.readable:
+            raise SecurityError(503, "GST rates cannot be read just now. Nothing was changed. Try again.",
+                                "gst_rates_unavailable")
+        return result
+
+    @staticmethod
+    def _shop_gst_count(products: list[dict[str, Any]], flag: str) -> int:
+        # Only a published product can be unpublished; drafts and rejected ones are not counted.
+        return sum(1 for item in products
+                   if item["flag"] == flag and (flag != "unpublished" or item["status"] == "PUBLISHED"))
+
+    def admin_preview_shop_gst(self, admin_id: str, application_id: str) -> dict[str, Any]:
+        """What "Apply" would do, product by product. Changes nothing."""
+        with self.connect() as db:
+            self._require_admin(db, admin_id)
+            shop = db.execute("SELECT * FROM vendor_applications WHERE id=?", (application_id,)).fetchone()
+            if shop is None:
+                raise SecurityError(404, "Shop application not found.", "vendor_application_not_found")
+            products = self._shop_gst_preview_rows(db, application_id)
+        summary = {flag: self._shop_gst_count(products, flag)
+                   for flag in ("added", "unpublished", "no_rate", "no_gst_due")}
+        summary["products"] = len(products)
+        return {
+            "applicationId": application_id, "shopName": shop["shop_name"], "gstStatus": shop["gst_status"],
+            "gstPricingAppliedAt": shop["gst_pricing_applied_at"], "summary": summary, "products": products,
+        }
+
+    def admin_apply_shop_gst(self, admin_id: str, application_id: str) -> dict[str, Any]:
+        """Switch on checkout GST (and the MRP rule) for a shop marked not registered."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_admin(db, admin_id)
+            current = db.execute("SELECT * FROM vendor_applications WHERE id=?", (application_id,)).fetchone()
+            if current is None:
+                db.rollback()
+                raise SecurityError(404, "Shop application not found.", "vendor_application_not_found")
+            if current["gst_status"] != shop_gst.NOT_REGISTERED:
+                db.rollback()
+                raise SecurityError(409, "Mark the shop as not GST registered first.", "shop_gst_not_applicable")
+            if not current["gst_pricing_applied_at"]:
+                now = iso(utc_now())
+                products = self._shop_gst_preview_rows(db, application_id)
+                db.execute("UPDATE vendor_applications SET gst_pricing_applied_at=? WHERE id=?",
+                           (now, application_id))
+                self._audit_if_available(
+                    db, admin_id, "shop_gst_pricing_applied", "shop_application", application_id,
+                    {"gstPricingAppliedAt": now, "products": len(products),
+                     "gstAdded": self._shop_gst_count(products, "added"),
+                     "unpublished": self._shop_gst_count(products, "unpublished")},
+                )
+            db.commit()
+            row = db.execute("SELECT * FROM vendor_applications WHERE id=?", (application_id,)).fetchone()
+        return self._serialize_application(row, admin=True)
+
+    def _with_shop_gst_prices(self, products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Admin product lists show the GST added at checkout, and what the MRP rule unpublished."""
+        with self.connect() as db:
+            applied = {row[0] for row in db.execute(
+                "SELECT id FROM vendor_applications WHERE gst_status='not_registered' "
+                "AND gst_pricing_applied_at IS NOT NULL"
+            )}
+        if applied:
+            rates = self._gst_rates()
+            for product in products:
+                if product["applicationId"] in applied:
+                    current = product["customerPricePaise"]
+                    added = shop_gst.added_paise(current, rates.rate(product["id"]))
+                    product["gstAddedPaise"] = added
+                    product["gstHidden"] = shop_gst.above_mrp(current, added, product["originalPricePaise"])
+        return products
+
     def admin_list_applications(self, admin_id: str) -> list[dict[str, Any]]:
         with self.connect() as db:
             self._require_admin(db, admin_id)
@@ -1250,6 +1478,7 @@ class ShopWorkflow:
         *,
         allow_legacy_current_images: bool = False,
         trusted_variant_metadata: bool = False,
+        bulk_commission_override_bps: int | None = None,
     ) -> dict[str, Any]:
         if not isinstance(payload, dict) or set(payload) - PRODUCT_PAYLOAD_FIELDS:
             raise SecurityError(400, "Unsupported product field.", "invalid_product")
@@ -1326,7 +1555,7 @@ class ShopWorkflow:
             original_price = price
         if isinstance(price, bool) or not isinstance(price, int) or not 100 <= price <= 100_000_000:
             raise SecurityError(400, "Enter a valid product price.", "invalid_product")
-        customer_price = _customer_price_paise(price)
+        customer_price = _customer_price_paise(price, _row_commission_override(current) if current is not None else bulk_commission_override_bps)
         if (
             isinstance(original_price, bool)
             or not isinstance(original_price, int)
@@ -1339,8 +1568,8 @@ class ShopWorkflow:
             raise SecurityError(400, "Use either colourVariants or legacy variants, not both.", "invalid_product")
         colour_input = colour_variants_value is not None
         if colour_input:
-            if not isinstance(colour_variants_value, list) or not 1 <= len(colour_variants_value) <= 20:
-                raise SecurityError(400, "Add between 1 and 20 colour variants.", "invalid_product")
+            if not isinstance(colour_variants_value, list) or not 1 <= len(colour_variants_value) <= 100:
+                raise SecurityError(400, "Add between 1 and 100 colour variants.", "invalid_product")
             expanded: list[dict[str, Any]] = []
             seen_colour_names: set[str] = set()
             for colour in colour_variants_value:
@@ -1391,9 +1620,9 @@ class ShopWorkflow:
                 "size": supplied("size", "size"),
                 "inventory": supplied("inventory", "inventory"),
             }]
-        max_rows = 60 if trusted_variant_metadata or variants_from_current else 20
+        max_rows = 100
         if not isinstance(variants_value, list) or not 1 <= len(variants_value) <= max_rows:
-            raise SecurityError(400, "Add between 1 and 20 active size variants.", "invalid_product")
+            raise SecurityError(400, "Add between 1 and 100 active size variants.", "invalid_product")
         clean_variants: list[dict[str, Any]] = []
         seen_sizes: set[tuple[str, str]] = set()
         seen_ids: set[str] = set()
@@ -1473,8 +1702,8 @@ class ShopWorkflow:
             if variant_id is not None:
                 clean_variant["id"] = variant_id
             clean_variants.append(clean_variant)
-        if not 1 <= active_count <= 20:
-            raise SecurityError(400, "Add between 1 and 20 active size variants.", "invalid_product")
+        if not 1 <= active_count <= 100:
+            raise SecurityError(400, "Add between 1 and 100 active size variants.", "invalid_product")
         if total_inventory > 100_000:
             raise SecurityError(400, "Total active product inventory cannot exceed 100000.", "invalid_product")
         active_variants = [item for item in clean_variants if item.get("active", True)]
@@ -1646,13 +1875,16 @@ class ShopWorkflow:
             "publishedAt": row["published_at"],
         }
         if admin:
-            customer_price_paise = _customer_price_paise(row["price_paise"])
+            override_bps = _row_commission_override(row)
+            customer_price_paise = _row_customer_price_paise(row)
             result.update({
                 "submittedByUserId": row["submitted_by_user_id"],
                 "reviewedBy": row["reviewed_by"],
                 "reviewedAt": row["reviewed_at"],
                 "commissionPaise": customer_price_paise - row["price_paise"],
                 "customerPricePaise": customer_price_paise,
+                "commissionBasisPoints": _commission_rate_basis_points(row["price_paise"], override_bps),
+                "commissionOverrideBasisPoints": override_bps,
             })
         return result
 
@@ -1791,7 +2023,21 @@ class ShopWorkflow:
 
     @staticmethod
     def _product_slug(name: str, product_id: str) -> str:
-        stem = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")[:80]
+        # V4Y-SEO-MERCHANT-20261120: build the slug from the start of the NAME
+        # only (first sentence, at most 10 words / 60 characters), so pasted
+        # description text never ends up in a public URL.  Existing slugs are
+        # unchanged; same algorithm as seo_catalog.slug_stem.
+        value = re.split(
+            r"(?<=[a-z]{4})[.!?](?:\s|$)|\s[|\u2022]\s|\n", str(name or ""), maxsplit=1, flags=re.IGNORECASE
+        )[0]
+        words = re.sub(r"[^a-z0-9]+", " ", value.casefold()).split()
+        stem = ""
+        for word in words[:10]:
+            candidate = f"{stem}-{word}" if stem else word
+            if len(candidate) > 60:
+                break
+            stem = candidate
+        stem = stem or (words[0][:60] if words else "")
         return f"{stem or 'local-product'}-{product_id[-12:]}"
 
     def list_products(self, user_id: str) -> list[dict[str, Any]]:
@@ -2007,19 +2253,30 @@ class ShopWorkflow:
     ) -> list[dict[str, Any]]:
         if not isinstance(products, list) or not 1 <= len(products) <= 100:
             raise SecurityError(400, "Upload between 1 and 100 products at a time.", "invalid_bulk_products")
-        validated: list[tuple[int, dict[str, Any]]] = []
+        validated: list[tuple[int, dict[str, Any], int | None]] = []
         seen_keys: set[tuple[str, str]] = set()
         errors: list[str] = []
         for index, payload in enumerate(products, start=1):
             try:
-                values = self._product_payload(payload)
+                if not isinstance(payload, dict):
+                    raise SecurityError(400, "Invalid product import row.", "invalid_bulk_products")
+                commission_bps = payload.get("commissionBasisPoints")
+                if "commissionBasisPoints" in payload and (
+                    isinstance(commission_bps, bool) or
+                    not isinstance(commission_bps, int) or not 0 <= commission_bps <= 10000
+                ):
+                    raise SecurityError(400, "Invalid commission percentage.", "invalid_product_commission")
+                sanitized = {k:v for k,v in payload.items() if k != "commissionBasisPoints"}
+                values = self._product_payload(
+                    sanitized, bulk_commission_override_bps=commission_bps
+                )
                 if not json.loads(values["image_urls_json"]):
                     raise SecurityError(400, "Add at least one product image.", "product_image_required")
                 key = (values["name"].strip().casefold(), values["colour_name"].strip().casefold())
                 if key in seen_keys:
                     raise SecurityError(409, "Duplicate product name and colour in this upload.", "duplicate_product")
                 seen_keys.add(key)
-                validated.append((index, values))
+                validated.append((index, values, commission_bps))
             except SecurityError as error:
                 errors.append(f"Row {index}: {error.message}")
         if errors:
@@ -2048,13 +2305,13 @@ class ShopWorkflow:
             }
             duplicates = [
                 f"Row {index}: A product named '{values['name']}' in colour '{values['colour_name']}' already exists for this shop."
-                for index, values in validated
+                for index, values, _commission_bps in validated
                 if (values["name"].strip().casefold(), values["colour_name"].strip().casefold()) in existing
             ]
             if duplicates:
                 db.rollback()
                 raise SecurityError(409, "Fix these rows: " + " | ".join(duplicates[:20]), "duplicate_product")
-            for _index, values in validated:
+            for _index, values, commission_bps in validated:
                 product_id = "shopprod_" + secrets.token_hex(12)
                 variants_json = _created_variants_json(product_id, values["variants_json"])
                 slug = self._product_slug(values["name"], product_id)
@@ -2065,6 +2322,12 @@ class ShopWorkflow:
                     (product_id,slug,application_id,application["submitted_by_user_id"],values["name"],values["description"],values["brand"],values["department"],values["category"],values["price_paise"],values["original_price_paise"],values["inventory"],values["size"],variants_json,values["colour_name"],values["colour_hex"],values["image_urls_json"],values["attributes_json"],admin_id,now,now,now,now,now),
                 )
                 db.execute("UPDATE shop_product_submissions SET try_at_home_enabled=?,exchange_available=? WHERE id=?", (values["try_at_home_enabled"], values["exchange_available"], product_id))
+                if commission_bps is not None:
+                    # Set the override in the SAME transaction, before publishing.
+                    db.execute(
+                        "UPDATE shop_product_submissions SET commission_override_bps=? WHERE id=?",
+                        (commission_bps, product_id),
+                    )
                 created_ids.append(product_id)
                 self._audit_if_available(db,admin_id,"shop_product_admin_bulk_created","shop_product",product_id,{"applicationId":application_id,"status":"PUBLISHED"})
             db.commit()
@@ -2086,6 +2349,8 @@ class ShopWorkflow:
             if current is None:
                 db.rollback()
                 raise SecurityError(404, "Product submission not found.", "product_not_found")
+            if db.execute("SELECT 1 FROM admin_removed_shop_products WHERE product_id=?", (product_id,)).fetchone():
+                raise SecurityError(409, "Removed product cannot be modified.", "product_removed")
             if not isinstance(payload, dict):
                 db.rollback()
                 raise SecurityError(400, "Unsupported product field.", "invalid_product")
@@ -2236,9 +2501,404 @@ class ShopWorkflow:
         with self.connect() as db:
             self._require_admin(db, admin_id)
             rows = db.execute(
-                "SELECT * FROM shop_product_submissions ORDER BY updated_at DESC LIMIT 1000"
+                "SELECT * FROM shop_product_submissions WHERE NOT EXISTS (SELECT 1 FROM admin_removed_shop_products r WHERE r.product_id=shop_product_submissions.id) ORDER BY updated_at DESC LIMIT 1000"
             ).fetchall()
+        return self._with_shop_gst_prices([self._serialize_product(row, admin=True) for row in rows])
+
+    def admin_paginate_products(
+        self, admin_id: str, *, page: int = 1, page_size: int = 25,
+        search: str = "", shop: str = "all", status: str = "all",
+        category: str = "all",
+    ) -> dict[str, Any]:
+        """Read-only pagination across every product, with global filtering."""
+        page = max(1, min(int(page), 1_000_000))
+        page_size = max(1, min(int(page_size), 100))
+        needle = str(search or "").strip().lower()[:150]
+        where = ["NOT EXISTS (SELECT 1 FROM admin_removed_shop_products r WHERE r.product_id=p.id)"]
+        params: list[Any] = []
+        if shop != "all":
+            where.append("p.application_id=?")
+            params.append(shop)
+        if status != "all":
+            where.append("p.status=?")
+            params.append(status)
+        if category != "all":
+            where.append("p.category=?")
+            params.append(category)
+        if needle:
+            fields = ["p.name", "p.brand", "p.category", "p.department",
+                      "p.description", "p.id", "p.application_id", "a.shop_name"]
+            where.append("(" + " OR ".join(
+                "instr(lower(coalesce(" + field + ",'')), ?) > 0" for field in fields
+            ) + ")")
+            params.extend([needle] * len(fields))
+        source = (" FROM shop_product_submissions p "
+                  "LEFT JOIN vendor_applications a ON a.id=p.application_id ")
+        condition = "WHERE " + " AND ".join(where) if where else ""
+        with self.connect() as db:
+            self._require_admin(db, admin_id)
+            global_total = db.execute("SELECT COUNT(*) FROM shop_product_submissions p WHERE NOT EXISTS (SELECT 1 FROM admin_removed_shop_products r WHERE r.product_id=p.id)").fetchone()[0]
+            total = db.execute("SELECT COUNT(*)" + source + condition, tuple(params)).fetchone()[0]
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            current_page = min(page, total_pages)
+            rows = db.execute(
+                "SELECT p.*" + source + condition
+                + " ORDER BY p.updated_at DESC, p.id DESC LIMIT ? OFFSET ?",
+                (*params, page_size, (current_page - 1) * page_size)
+            ).fetchall()
+            stores = [{"id": row["id"], "name": row["name"]} for row in db.execute(
+                """SELECT DISTINCT p.application_id AS id,
+                          COALESCE(a.shop_name, p.application_id) AS name
+                   FROM shop_product_submissions p
+                   LEFT JOIN vendor_applications a ON a.id=p.application_id
+                   WHERE NOT EXISTS (SELECT 1 FROM admin_removed_shop_products r WHERE r.product_id=p.id)
+                   ORDER BY name COLLATE NOCASE, id"""
+            ).fetchall()]
+            statuses = [row[0] for row in db.execute(
+                "SELECT DISTINCT status FROM shop_product_submissions p WHERE NOT EXISTS (SELECT 1 FROM admin_removed_shop_products r WHERE r.product_id=p.id) ORDER BY status"
+            ).fetchall()]
+            categories = [row[0] for row in db.execute(
+                "SELECT DISTINCT category FROM shop_product_submissions p WHERE NOT EXISTS (SELECT 1 FROM admin_removed_shop_products r WHERE r.product_id=p.id) ORDER BY category"
+            ).fetchall()]
+        return {
+            "products": self._with_shop_gst_prices(
+                [self._serialize_product(row, admin=True) for row in rows]
+            ),
+            "pagination": {
+                "page": current_page, "pageSize": page_size,
+                "total": total, "totalPages": total_pages, "globalTotal": global_total,
+                "filters": {"shops": stores, "statuses": statuses, "categories": categories},
+            },
+        }
+
+    def admin_bulk_set_product_feature(
+        self, admin_id: str, product_ids: Any, feature: Any, enabled: Any
+    ) -> dict[str, Any]:
+        """Change only one customer-facing product option on selected listings."""
+        features = {
+            "outsideNeemuchDeliveryEnabled": "attributes_json",
+            "exchangeAvailable": "exchange_available",
+            "tryAtHomeEnabled": "try_at_home_enabled",
+        }
+        if not isinstance(feature, str) or feature not in features:
+            raise SecurityError(400, "Choose a valid product feature.", "invalid_bulk_product_feature")
+        if type(enabled) is not bool:
+            raise SecurityError(400, "Enabled must be true or false.", "invalid_bulk_product_feature")
+        if (not isinstance(product_ids, list) or not 1 <= len(product_ids) <= 100
+                or any(not isinstance(pid, str) or not 1 <= len(pid) <= 128 or pid.strip() != pid for pid in product_ids)
+                or len(set(product_ids)) != len(product_ids)):
+            raise SecurityError(400, "Select 1 to 100 unique products.", "invalid_bulk_product_selection")
+
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_admin(db, admin_id)
+            products = []
+            for product_id in product_ids:
+                row = db.execute(
+                    "SELECT * FROM shop_product_submissions WHERE id=?", (product_id,)
+                ).fetchone()
+                if row is None:
+                    raise SecurityError(404, "One of the selected products no longer exists.", "product_not_found")
+                if db.execute("SELECT 1 FROM admin_removed_shop_products WHERE product_id=?", (product_id,)).fetchone():
+                    raise SecurityError(409, "One selected product has been removed.", "product_removed")
+                products.append(row)
+
+            # Preflight the entire selection. An invalid product must not leave a
+            # partially enabled batch or silently alter another product's settings.
+            if enabled and feature in {"exchangeAvailable", "tryAtHomeEnabled"}:
+                for row in products:
+                    sizes_by_colour: dict[str, set[str]] = {}
+                    for variant in _row_variants(row):
+                        if not variant.get("active", True):
+                            continue
+                        size = str(variant.get("size") or "").strip()
+                        if not size or size.casefold() == "one size":
+                            continue
+                        colour = str(variant.get("colourName") or "Default").strip().casefold()
+                        sizes_by_colour.setdefault(colour, set()).add(size.casefold())
+                    if not any(len(sizes) >= 2 for sizes in sizes_by_colour.values()):
+                        raise SecurityError(
+                            409,
+                            f"{row['name']} cannot enable this option: at least two different "
+                            "active sizes of the same colour are required. Nothing was changed.",
+                            "invalid_bulk_product_eligibility",
+                        )
+
+            now = iso(utc_now())
+            changed = 0
+            for row in products:
+                if feature == "outsideNeemuchDeliveryEnabled":
+                    attributes = json.loads(row["attributes_json"] or "{}")
+                    existing = str(attributes.get(feature, "false")).casefold() == "true"
+                    if existing == enabled:
+                        continue
+                    attributes[feature] = "true" if enabled else "false"
+                    db.execute(
+                        "UPDATE shop_product_submissions SET attributes_json=?,updated_at=? WHERE id=?",
+                        (json.dumps(attributes, separators=(",", ":"), sort_keys=True), now, row["id"]),
+                    )
+                else:
+                    column = features[feature]  # Whitelisted SQL column, never user input.
+                    if bool(row[column]) == enabled:
+                        continue
+                    db.execute(
+                        f"UPDATE shop_product_submissions SET {column}=?,updated_at=? WHERE id=?",
+                        (int(enabled), now, row["id"]),
+                    )
+                changed += 1
+                self._audit_if_available(
+                    db, admin_id, "shop_product_feature_bulk_updated", "shop_product", row["id"],
+                    {"feature": feature, "from": not enabled, "to": enabled},
+                )
+            db.commit()
+        return {"updated": len(products), "changed": changed, "unchanged": len(products) - changed}
+
+    def admin_list_published_products_for_tax(
+        self, admin_id: str
+    ) -> list[dict[str, Any]]:
+        """Full published-product GST review; existing admin UI 1000 cap unchanged.
+
+        Deliberately read-only: never updates price, commission, order, GST
+        classification or inventory. A hard upper limit avoids unbounded
+        exposure to huge catalogues; do not silently return an incomplete
+        review when the catalogue is larger than this cap.
+        """
+        with self.connect() as db:
+            self._require_admin(db, admin_id)
+            rows=db.execute(
+                "SELECT * FROM shop_product_submissions "
+                "WHERE status='PUBLISHED' ORDER BY id LIMIT 10001"
+            ).fetchall()
+        if len(rows)>10000:
+            raise SecurityError(
+                409, "Tax catalogue exceeds 10000 products; use paginated export.",
+                "tax_catalogue_export_limit",
+            )
         return [self._serialize_product(row, admin=True) for row in rows]
+
+    def admin_set_product_commission(
+        self, admin_id: str, product_id: str, override_bps: Any
+    ) -> dict[str, Any]:
+        """Admin-only commission override. None resets to the global 5% default."""
+        if override_bps is not None and (
+            isinstance(override_bps, bool)
+            or not isinstance(override_bps, int)
+            or not 0 <= override_bps <= 10_000
+        ):
+            raise SecurityError(
+                400, "Commission must be a percentage between 0 and 100, with at most two decimals.",
+                "invalid_product_commission",
+            )
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_admin(db, admin_id)
+            current = db.execute(
+                "SELECT * FROM shop_product_submissions WHERE id=?", (product_id,)
+            ).fetchone()
+            if current is None:
+                raise SecurityError(404, "Product not found.", "product_not_found")
+            if db.execute("SELECT 1 FROM admin_removed_shop_products WHERE product_id=?", (product_id,)).fetchone():
+                raise SecurityError(409, "Removed product cannot be modified.", "product_removed")
+            customer = _customer_price_paise(current["price_paise"], override_bps)
+            if customer > current["original_price_paise"]:
+                raise SecurityError(
+                    409,
+                    "The customer price including commission would exceed the recorded MRP. "
+                    "Reduce the commission or correct the actual product price; do not inflate MRP.",
+                    "product_commission_exceeds_mrp",
+                )
+            old_override = _row_commission_override(current)
+            if old_override != override_bps:
+                now = iso(utc_now())
+                db.execute(
+                    "UPDATE shop_product_submissions "
+                    "SET commission_override_bps=?,updated_at=? WHERE id=?",
+                    (override_bps, now, product_id),
+                )
+                self._audit_if_available(
+                    db, admin_id, "shop_product_commission_updated", "shop_product",
+                    product_id,
+                    {"previousBasisPoints": old_override,
+                     "newBasisPoints": override_bps,
+                     "effectiveBasisPoints": _commission_rate_basis_points(
+                         current["price_paise"], override_bps
+                     )},
+                )
+            db.commit()
+            row = db.execute(
+                "SELECT * FROM shop_product_submissions WHERE id=?", (product_id,)
+            ).fetchone()
+        return self._serialize_product(row, admin=True)
+
+    def admin_bulk_set_product_commission(
+        self, admin_id: str, product_ids: Any, override_bps: Any
+    ) -> dict[str, Any]:
+        """Apply one commission to selected products as one atomic transaction.
+
+        Validate every selected product against its recorded MRP before writing.
+        A null override returns the selection to the private 5% default.
+        """
+        if (
+            not isinstance(product_ids, list)
+            or not 1 <= len(product_ids) <= 1000
+            or any(
+                not isinstance(product_id, str)
+                or not product_id.strip()
+                or product_id != product_id.strip()
+                or len(product_id) > 128
+                for product_id in product_ids
+            )
+            or len(set(product_ids)) != len(product_ids)
+        ):
+            raise SecurityError(
+                400, "Select between 1 and 1000 unique products for bulk commission.",
+                "invalid_bulk_product_selection",
+            )
+        if override_bps is not None and (
+            isinstance(override_bps, bool)
+            or not isinstance(override_bps, int)
+            or not 0 <= override_bps <= 10_000
+        ):
+            raise SecurityError(
+                400, "Commission must be an integer basis-point rate from 0 to 10000, or null.",
+                "invalid_product_commission",
+            )
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_admin(db, admin_id)
+            selected_rows = {}
+            violating = []
+            for product_id in product_ids:
+                row = db.execute(
+                    "SELECT id,name,price_paise,original_price_paise,"
+                    "commission_override_bps FROM shop_product_submissions WHERE id=?",
+                    (product_id,),
+                ).fetchone()
+                if row is None:
+                    raise SecurityError(
+                        404, "One of the selected products no longer exists. Refresh and select again.",
+                        "product_not_found",
+                    )
+                if db.execute("SELECT 1 FROM admin_removed_shop_products WHERE product_id=?", (product_id,)).fetchone():
+                    raise SecurityError(409, "One selected product has been removed.", "product_removed")
+                selected_rows[product_id] = row
+                if _customer_price_paise(row["price_paise"], override_bps) > row["original_price_paise"]:
+                    violating.append(row["name"])
+            if violating:
+                sample = ", ".join(violating[:3])
+                raise SecurityError(
+                    409,
+                    f"Commission would exceed the recorded MRP for {len(violating)} "
+                    f"selected product(s): {sample}. No products were changed. "
+                    "Lower the rate or verify the genuine MRP; do not inflate MRP.",
+                    "bulk_product_commission_exceeds_mrp",
+                )
+            now = iso(utc_now())
+            changed = 0
+            for product_id in product_ids:
+                row = selected_rows[product_id]
+                previous = _row_commission_override(row)
+                if previous == override_bps:
+                    continue
+                result = db.execute(
+                    "UPDATE shop_product_submissions "
+                    "SET commission_override_bps=?,updated_at=? "
+                    "WHERE id=? AND commission_override_bps IS ?",
+                    (override_bps, now, product_id, previous),
+                )
+                if result.rowcount != 1:
+                    raise SecurityError(
+                        409,
+                        "A selected product changed during the update. No products were changed.",
+                        "bulk_product_commission_conflict",
+                    )
+                self._audit_if_available(
+                    db, admin_id, "shop_product_commission_updated", "shop_product",
+                    product_id, {
+                        "previousBasisPoints": previous,
+                        "newBasisPoints": override_bps,
+                        "effectiveBasisPoints": _commission_rate_basis_points(
+                            row["price_paise"], override_bps
+                        ),
+                        "bulkUpdate": True,
+                        "selectionSize": len(product_ids),
+                    },
+                )
+                changed += 1
+            db.commit()
+        return {
+            "selectedCount": len(product_ids),
+            "updatedCount": changed,
+            "unchangedCount": len(product_ids) - changed,
+            "commissionBasisPoints": (
+                DEFAULT_PRODUCT_COMMISSION_BPS if override_bps is None else override_bps
+            ),
+            "commissionOverrideBasisPoints": override_bps,
+        }
+
+    def admin_bulk_manage_products(
+        self, admin_id: str, product_ids: Any, action: Any
+    ) -> dict[str, Any]:
+        """All-or-nothing admin unpublish or archival; never delete order references."""
+        if action not in {"UNPUBLISH", "REMOVE"}:
+            raise SecurityError(400, "Invalid bulk product action.", "invalid_bulk_product_action")
+        if (
+            not isinstance(product_ids, list)
+            or not 1 <= len(product_ids) <= 100
+            or any(not isinstance(value, str) or not value.strip() or len(value) > 128 for value in product_ids)
+            or len(product_ids) != len(set(product_ids))
+        ):
+            raise SecurityError(400, "Select 1 to 100 unique products.", "invalid_bulk_product_ids")
+        now = iso(utc_now())
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_admin(db, admin_id)
+            placeholders = ",".join("?" for _ in product_ids)
+            rows = db.execute(
+                f"SELECT id,status FROM shop_product_submissions WHERE id IN ({placeholders})",
+                tuple(product_ids),
+            ).fetchall()
+            row_map = {row["id"]: row for row in rows}
+            removed = {
+                row["product_id"] for row in db.execute(
+                    f"SELECT product_id FROM admin_removed_shop_products WHERE product_id IN ({placeholders})",
+                    tuple(product_ids),
+                ).fetchall()
+            }
+            if len(rows) != len(product_ids) or removed:
+                raise SecurityError(409, "A selected product is missing or already removed.", "bulk_product_conflict")
+            if action == "UNPUBLISH" and any(row_map[pid]["status"] != "PUBLISHED" for pid in product_ids):
+                raise SecurityError(409, "Bulk unpublish requires every selected product to be published.", "bulk_product_not_published")
+            for product_id in product_ids:
+                prior_status = row_map[product_id]["status"]
+                if action == "UNPUBLISH":
+                    db.execute(
+                        """UPDATE shop_product_submissions
+                              SET status='APPROVED', published_at=NULL,
+                                  reviewed_by=?, reviewed_at=?, updated_at=?
+                            WHERE id=?""",
+                        (admin_id, now, now, product_id),
+                    )
+                else:
+                    db.execute(
+                        """UPDATE shop_product_submissions
+                              SET status=CASE WHEN status='PUBLISHED' THEN 'APPROVED' ELSE status END,
+                                  published_at=NULL, reviewed_by=?, reviewed_at=?, updated_at=?
+                            WHERE id=?""",
+                        (admin_id, now, now, product_id),
+                    )
+                    db.execute(
+                        "INSERT INTO admin_removed_shop_products(product_id,removed_by,removed_at) VALUES(?,?,?)",
+                        (product_id, admin_id, now),
+                    )
+                self._audit_if_available(
+                    db, admin_id,
+                    "shop_product_admin_unpublished" if action == "UNPUBLISH" else "shop_product_admin_removed",
+                    "shop_product", product_id,
+                    {"from": prior_status, "action": action, "preservedRecord": True},
+                )
+            db.commit()
+        return {"action": action, "count": len(product_ids), "updatedIds": product_ids}
 
     def admin_transition_product(
         self,
@@ -2263,6 +2923,8 @@ class ShopWorkflow:
             if current is None:
                 db.rollback()
                 raise SecurityError(404, "Product submission not found.", "product_not_found")
+            if db.execute("SELECT 1 FROM admin_removed_shop_products WHERE product_id=?", (product_id,)).fetchone():
+                raise SecurityError(409, "Removed product cannot be modified.", "product_removed")
             if target not in PRODUCT_ADMIN_TRANSITIONS.get(current["status"], set()):
                 db.rollback()
                 raise SecurityError(
@@ -2780,6 +3442,8 @@ class ShopWorkflow:
                 """
             ).fetchall()
         product_counts: dict[str, int] = {}
+        for application_id in self._unpublished_above_mrp().values():
+            product_counts[application_id] = product_counts.get(application_id, 0) - 1
         for product in published_products:
             application_id = product["application_id"]
             product_counts[application_id] = product_counts.get(application_id, 0) + 1
@@ -2800,11 +3464,41 @@ class ShopWorkflow:
             })
         return stores
 
+    def _unpublished_above_mrp(self) -> dict[str, str]:
+        """{product id: shop id} hidden by the MRP rule. Reads only the shops where it was applied."""
+        with self.connect() as db:
+            rows = db.execute(
+                """
+                SELECT p.*,a.gst_status AS shop_gst_status,
+                       a.gst_pricing_applied_at AS shop_gst_applied_at
+                  FROM shop_product_submissions p
+                  JOIN vendor_applications a ON a.id=p.application_id
+                 WHERE p.status='PUBLISHED' AND a.status='ACTIVE'
+                   AND a.gst_status='not_registered' AND a.gst_pricing_applied_at IS NOT NULL
+                """
+            ).fetchall()
+        if not rows:
+            return {}
+        rates = self._gst_rates()
+        return {
+            row["id"]: row["application_id"] for row in rows
+            if shop_gst.row_pricing(row, _row_customer_price_paise(row), rates)[1]
+        }
+
+    @staticmethod
+    def _without_above_mrp(rows: list, rates: "shop_gst.RateBook") -> list:
+        """Drop products unpublished because price plus GST is above MRP."""
+        return [
+            row for row in rows
+            if not shop_gst.row_pricing(row, _row_customer_price_paise(row), rates)[1]
+        ]
+
     def _published_rows(
         self, limit: int | None = None, application_id: str | None = None
     ) -> list[sqlite3.Row]:
         query = """
-                SELECT p.*,a.shop_name
+                SELECT p.*,a.shop_name,a.gst_status AS shop_gst_status,
+                       a.gst_pricing_applied_at AS shop_gst_applied_at
                   FROM shop_product_submissions p
                   JOIN vendor_applications a ON a.id=p.application_id
                  WHERE p.status='PUBLISHED' AND a.status='ACTIVE'
@@ -2823,24 +3517,34 @@ class ShopWorkflow:
         return rows
 
     @staticmethod
-    def _public_product(row: sqlite3.Row) -> dict[str, Any]:
+    def _public_product(row: sqlite3.Row, rates: "shop_gst.RateBook | None" = None) -> dict[str, Any]:
         images = json.loads(row["image_urls_json"])
         attributes = json.loads(row["attributes_json"])
         attributes.pop("hsnCode", None)
         attributes.pop("gstRate", None)
         outside_neemuch_delivery = str(attributes.get("outsideNeemuchDeliveryEnabled", "false")).casefold() == "true"
+        effective_category = (
+            "Clothing & Fashion"
+            if row["category"] == "Footwear"
+            and re.search(r"\b(?:t-?shirts?|tees?|shirts?)\b", row["name"].casefold())
+            else normalize_product_category(
+                row["category"], name=row["name"], description=row["description"]
+            )
+        )
         subcategory = normalize_subcategory(
-            attributes.get("subcategory"), name=row["name"], category=row["category"]
+            attributes.get("subcategory"), name=row["name"], category=effective_category
         )
         tags = build_product_tags(
             name=row["name"],
             brand=row["brand"],
             store_name=row["shop_name"],
             department=row["department"],
-            category=row["category"],
+            category=effective_category,
             subcategory=subcategory,
         )
-        price = _customer_price_paise(row["price_paise"]) / 100
+        current_paise = _row_customer_price_paise(row)
+        gst_added_paise = shop_gst.row_pricing(row, current_paise, rates)[0]
+        price = current_paise / 100
         # MRP is set by the shop owner.  Commission is charged only on the
         # shop's selling price, never on the MRP/reference price.
         original_price = row["original_price_paise"] / 100
@@ -2871,7 +3575,7 @@ class ShopWorkflow:
             "name": row["name"],
             "brand": row["brand"] or row["shop_name"],
             "department": row["department"],
-            "category": row["category"],
+            "category": effective_category,
             "subcategory": subcategory,
             "deliveryType": attributes.get("deliveryType", "normal"),
             "optionMode": attributes.get("optionMode"),
@@ -2880,6 +3584,8 @@ class ShopWorkflow:
             "material": attributes.get("material", "Not specified"),
             "careInstructions": [],
             "price": price,
+            # Added at checkout on each unit (only products that carry it).
+            **({"gstExtra": gst_added_paise / 100} if gst_added_paise else {}),
             "originalPrice": original_price,
             "discount": discount,
             "images": images,
@@ -2905,20 +3611,40 @@ class ShopWorkflow:
             "updatedAt": row["updated_at"],
         }
 
+    def published_product_ids(self) -> set[str]:
+        """Ids of products currently visible to customers (light query, no product JSON)."""
+        with self.connect() as db:
+            rows = db.execute(
+                """
+                SELECT p.id
+                  FROM shop_product_submissions p
+                  JOIN vendor_applications a ON a.id=p.application_id
+                 WHERE p.status='PUBLISHED' AND a.status='ACTIVE'
+                """
+            ).fetchall()
+        return {row["id"] for row in rows} - set(self._unpublished_above_mrp())
+
     def list_published_products(self, limit: int | None = None) -> list[dict[str, Any]]:
         """Return all published Product DTOs unless a limit is explicitly requested."""
         # Historical products may predate the current MRP validation rule.
         # Preserve those already-published catalogue records instead of hiding
         # them; new/edited products are still validated before publication.
-        return [self._public_product(row) for row in self._published_rows(limit)]
+        rates = self._gst_rates()
+        return [
+            self._public_product(row, rates)
+            for row in self._without_above_mrp(self._published_rows(limit), rates)
+        ]
 
     def list_store_published_products(self, application_id: Any) -> list[dict[str, Any]]:
         """Return public products for one ACTIVE store."""
         if not isinstance(application_id, str) or not application_id.strip() or len(application_id) > 128:
             raise SecurityError(400, "Invalid store request.", "invalid_store_request")
+        rates = self._gst_rates()
         return [
-            self._public_product(row)
-            for row in self._published_rows(application_id=application_id.strip())
+            self._public_product(row, rates)
+            for row in self._without_above_mrp(
+                self._published_rows(application_id=application_id.strip()), rates
+            )
         ]
 
     def get_published_product(self, slug_or_id: Any) -> dict[str, Any]:
@@ -2929,7 +3655,8 @@ class ShopWorkflow:
         with self.connect() as db:
             row = db.execute(
                 """
-                SELECT p.*,a.shop_name
+                SELECT p.*,a.shop_name,a.gst_status AS shop_gst_status,
+                       a.gst_pricing_applied_at AS shop_gst_applied_at
                   FROM shop_product_submissions p
                   JOIN vendor_applications a ON a.id=p.application_id
                  WHERE p.status='PUBLISHED' AND a.status='ACTIVE'
@@ -2938,9 +3665,10 @@ class ShopWorkflow:
                 """,
                 (wanted, wanted),
             ).fetchone()
-        if row is None:
+        rates = self._gst_rates()
+        if row is None or not self._without_above_mrp([row], rates):
             raise SecurityError(404, "Product not found.", "product_not_found")
-        return self._public_product(row)
+        return self._public_product(row, rates)
 
     def list_similar_products(
         self, slug_or_id: Any, limit: int = 8
@@ -2998,7 +3726,8 @@ class ShopWorkflow:
         with self.connect() as db:
             rows = db.execute(
                 """
-                SELECT p.*,a.status AS shop_status,a.shop_name
+                SELECT p.*,a.status AS shop_status,a.shop_name,a.gst_status AS shop_gst_status,
+                       a.gst_pricing_applied_at AS shop_gst_applied_at
                   FROM shop_product_submissions p
                   JOIN vendor_applications a ON a.id=p.application_id
                  ORDER BY p.created_at
@@ -3007,8 +3736,12 @@ class ShopWorkflow:
                 (safe_limit,),
             ).fetchall()
         products = []
+        rates = self._gst_rates()
         for row in rows:
-            price = _customer_price_paise(row["price_paise"]) / 100
+            current_paise = _row_customer_price_paise(row)
+            gst_added_paise, above_mrp = shop_gst.row_pricing(row, current_paise, rates)
+            price_paise = current_paise + gst_added_paise
+            price = price_paise / 100
             images = json.loads(row["image_urls_json"]) if row["image_urls_json"] else []
             attributes = json.loads(row["attributes_json"]) if row["attributes_json"] else {}
             attributes.pop("hsnCode", None)
@@ -3036,8 +3769,21 @@ class ShopWorkflow:
                     "active": (
                         row["status"] == "PUBLISHED"
                         and row["shop_status"] == "ACTIVE"
+                        and not above_mrp
+                    ),
+                    # Unpublished only by the MRP rule: its stock can still be managed.
+                    "gstHidden": (
+                        row["status"] == "PUBLISHED" and row["shop_status"] == "ACTIVE" and above_mrp
                     ),
                     "price": price,
+                    # Private: copied onto new order lines, never sent to a customer.
+                    "priceSnapshot": {
+                        "shopPricePaise": row["price_paise"],
+                        "gstAddedPaise": gst_added_paise,
+                        "customerPricePaise": price_paise,
+                        "mrpPaise": row["original_price_paise"],
+                        "shopGstStatusAtOrder": shop_gst.row_status(row),
+                    },
                     "tryAtHomeAvailable": bool(row["try_at_home_enabled"]) if "try_at_home_enabled" in row.keys() else False,
                     "exchangeAvailable": bool(row["exchange_available"]) if "exchange_available" in row.keys() else False,
                     "outsideNeemuchDeliveryAvailable": str(attributes.get("outsideNeemuchDeliveryEnabled", "false")).casefold() == "true",
