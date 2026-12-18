@@ -70,3 +70,41 @@ The dialog says "Cancelling sends no money back"; on submit the server answers `
 
 ## NEXT ROLE
 Manager (release decision, together with `reviews/SECURITY.md`).
+
+---
+
+## Addendum: retest of three fixes and the runbook correction
+
+**BASE COMMIT:** c6b7d8f (tested above) **TESTED COMMIT:** 840eb20, package in 392649d
+**Scope:** the change only.
+
+**New hashes (match the files and `dist/SHA256SUMS`)**
+- Payload `d08a9b2a023030e40b34cbfb52e31686b2704bcc0bfb2b03878d204980bb8b07`
+- ADMORD_DEPLOY.sh `2200f7ca0880f602e9f6ad8112cdfed459675081395034962917c80716738284`
+- ADMORD_PREFLIGHT_READONLY.sh `7151e3402ccdb22f0bb32229f8dedc4c6039817c4cee0bd0cd10ef4b934dd312`
+
+### RESULT: PASS
+
+| Defect above | Status | Evidence |
+|---|---|---|
+| 1. Filters not pinned | Resolved | At 360, 700 and 1366 px the chips and Cards/List stay on screen after scrolling 4000 px. |
+| 2. Runbook page size | Resolved | Runbook and template say 25 (50 or 100 selectable); no "50 orders" text left. |
+| 3. Late "select all matching" reply | Resolved | Reply delayed 7 s, chip tapped: 0 selected, no banner, nothing ticked. Undelayed select-all still selects all 78. |
+| 4. Kept COD booking amount not named | Resolved | Bulk cancel dialog names SD-FIX-OUTFOR; dismissing wrote nothing. |
+| 5. Cashfree "Cancel Order" wording (Low) | Unchanged | Not part of this change. |
+
+**Regression checks (360, 700, 1366 px)**
+- All 7 chips: list count equals chip count, one set of chips and one view switch on the page, no page overflow.
+- Chip toggle off, summary tile, Cards/List (choice still stored), pager, and the jump to a named order all work; the list and the target card land below the pinned bar.
+- Keyboard: Tab goes Search, seven chips, Cards, List; Enter and Space work.
+- Other sections hide the pinned filters, including when you leave while an orders reload is still loading; they return on Orders.
+- No console or page errors; no write requests.
+
+**Tests:** node 24/24; `check_package.py` 30/30; payload's five files equal 840eb20 byte for byte. The Python suite was not rerun: `serve.py` and `order_list.py` have the same hashes as the ones tested above, and no test Python changed. The developer's "349 run, 46 not passing" figure is therefore not re-verified.
+
+**Behaviour to know:** on a phone the chips are one row that is swiped sideways, and the pinned bar is about 104 px tall.
+
+**Limits:** same as "Not verified" above (no real phone, printer, Safari or real order data).
+
+**MANUAL ACTION REQUIRED:** after deploy, the runbook browser check. Use the hashes in this addendum, not the ones at the top.
+**NEXT ROLE:** Manager, together with the Security result for these hashes.

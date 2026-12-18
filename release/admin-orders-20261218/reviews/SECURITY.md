@@ -77,3 +77,33 @@ MANUAL ACTION
 - Owner: before a bulk "Apply once", read the list in the confirmation (L1).
 
 NEXT ROLE: Release owner, once reviews/TESTER.md also says PASS for the same hashes. L1 to L4 can go in a follow-up.
+
+---
+
+## Addendum: re-review
+
+SCOPE: only the change c6b7d8f..840eb20 (69271eb, 8932bf2, 840eb20) and the rebuilt package (commit 392649d).
+
+RESULT: PASS. This replaces the hashes above; the earlier package is superseded.
+
+NEW HASHES (recomputed, match the files and SHA256SUMS)
+- ADMORD_PAYLOAD_20261218.zip        d08a9b2a023030e40b34cbfb52e31686b2704bcc0bfb2b03878d204980bb8b07
+- ADMORD_DEPLOY.sh                   2200f7ca0880f602e9f6ad8112cdfed459675081395034962917c80716738284
+- ADMORD_PREFLIGHT_READONLY.sh       7151e3402ccdb22f0bb32229f8dedc4c6039817c4cee0bd0cd10ef4b934dd312
+
+CHECKED
+- Payload files are byte-identical to 840eb20. Only admin.js, admin.css and index.html differ from c6b7d8f.
+- Deploy and preflight: putting the earlier pinned hashes back into the new scripts gives exactly the scripts passed
+  above (e51951..., 0d80a8...), so only pins changed. The pinned new manifest 6a0d069b... matches a recomputation.
+- check_package.py: 30/30 PASS.
+- L1 RESOLVED. With the reply delayed, changing a quick filter or typing in search left nothing selected; without a
+  change, "Select all matching" still selects all 82.
+- Bulk cancel names the order whose paid COD booking amount is kept (text only, inserted as text). Which orders are
+  sent is unchanged.
+- Pinned filters and view switch: escaped markup, a click handler that only reaches the two existing read-only actions,
+  cleared outside Orders. No write request added. In Chromium: no CSP violation, no page error, no injected element.
+- Runbook: now states 25 orders per page and describes recovery from a half-finished deploy (P1) and tmux (P2).
+
+STILL OPEN (unchanged, not blocking): L2, L3, L4, P3, and P4 (now stated in the confirmation).
+NOT VERIFIED: as above; the new pinned bar was not checked for layout or in browsers other than Chromium.
+The "before a bulk Apply once" note under MANUAL ACTION is no longer needed for L1.
