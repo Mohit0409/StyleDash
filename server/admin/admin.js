@@ -9,7 +9,8 @@ let currentExternalPaymentReport = null;
 let customerPage = 1;
 let customerPageSize = 50;
 let gstInvoiceReady = false;
-let orderFilters = {status:'all', payment:'all', fulfillment:'all'};
+const DEFAULT_ORDER_FILTERS = Object.freeze({status:'all', payment:'all', fulfillment:'required'}); // 'required' = customer orders
+let orderFilters = {...DEFAULT_ORDER_FILTERS};
 let currentShopProducts = [];
 let shopProductStores = [];
 let shopProductFilter = 'all';
@@ -1293,7 +1294,7 @@ byId('content').addEventListener('click', async event => {
       return;
     }
     if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
-    if(action==='clear-order-filters'){orderFilters={status:'all',payment:'all',fulfillment:'all'};renderOrdersView();return;}
+    if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};renderOrdersView();return;}
     if(action==='create-owner') await createOwnerAccount();
     if(action==='save-delivery-zone-draft') await saveDeliveryZoneDraft();
     if(action==='activate-delivery-zone') await activateDeliveryZone();
