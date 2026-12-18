@@ -201,3 +201,7 @@ test('QR code is made only for text that fits it', () => {
   assert.equal(context.qrModules('X'.repeat(21)), null);
 });
 
+test('steps before the current one are never shown as still to come', () => {
+  const steps = structuredClone(context.orderTimeline({ status: 'out_for_delivery', statusHistory: [{ status: 'placed', timestamp: '2026-12-10T04:00:00Z' }] }));
+  assert.deepEqual(steps.map(s => s.state), ['done', 'skipped', 'skipped', 'skipped', 'current', 'upcoming']);
+});

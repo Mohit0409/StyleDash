@@ -217,7 +217,7 @@ function orderTimeline(order){
     if(entry?.status&&entry.timestamp&&!times[entry.status]&&!String(entry.note||'').startsWith('Customer cancellation requested'))times[entry.status]=entry.timestamp;
   }
   const current=TIMELINE_STEPS.findIndex(([key])=>key===order.status);
-  const reached=TIMELINE_STEPS.reduce((last,[key],index)=>times[key]?index:last,current);
+  const reached=TIMELINE_STEPS.reduce((last,[key],index)=>times[key]&&index>last?index:last,current);
   const steps=TIMELINE_STEPS.map(([key,label],index)=>({key,label,time:times[key]||'',
     state:key===order.status?'current':times[key]?'done':index<reached?'skipped':'upcoming'}));
   if(order.status!=='cancelled')return steps;
