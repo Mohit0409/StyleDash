@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vibe4You admin Orders list improvements (V4Y-ADMORD-20261218): READ-ONLY production preflight.
+# Vibe4You admin Orders list and Delivery Requests page (V4Y-ADMORD-20261218): READ-ONLY production preflight.
 # Contains ONLY read commands (sha256sum, stat, test, grep, systemctl show/is-active, ss, df, python3 -I -c reading a zip).
 # It never writes, restarts, installs or deletes anything and is NOT a deploy script.
 # Works unprivileged (root-only checks are reported SKIPPED); run with sudo for the full set.
@@ -75,7 +75,7 @@ done
 echo "INFO  run-admin.sh verifies the WHOLE integrity manifest at every admin start: files and manifest rows must change together"
 echo "INFO  the deploy writes no database, order, payment, product or customer record"
 echo "INFO  only the ADMIN service restarts; the public service and the tunnel keep running"
-echo "INFO  4 replaced files (admin/serve.py, admin.js, admin.css, index.html) and 1 added (admin/order_list.py)"
+echo "INFO  5 replaced files (admin/serve.py, admin.js, admin.css, admin index.html, server/index.html); added: admin/order_list.py and 56 shop page files"
 [ ! -e /run/v4y-admord.lock ] && ok "no lock from an earlier run of this release" || bad "release lock present"
 
 echo "== backup hook state (informational)"

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Vibe4You admin Orders list improvements (V4Y-ADMORD-20261218): guarded deploy and rollback.
+# Vibe4You admin Orders list improvements and customer Delivery Requests page (V4Y-ADMORD-20261218): guarded deploy and rollback.
 # Made from the month-end release deploy script of 4 December (admin-only), with the stale-backup check, the wider data
 # guard, the drift re-check and the terminal-only approval of the 16 December script.
-# Replaces admin/serve.py and three admin page files, ADDS admin/order_list.py, and updates their integrity-manifest
-# rows. Only the ADMIN service restarts; the public service and the tunnel must be the same processes afterwards.
+# Replaces admin/serve.py, three admin page files and server/index.html; ADDS admin/order_list.py and the renamed shop
+# page files under server/assets (the old ones stay); updates their integrity-manifest rows.
+# Only the ADMIN service restarts. The public service reads index.html on every visit, so it needs no restart; it and
+# the tunnel must be the same processes afterwards.
 # No payment, refund, cancellation, COD, GST, order-total or tracking code changes. No database or data file is written.
 # Never reads or writes any payment credential or setting, never touches the backup script/units/timer.
 # Run only with the owner's exact "RELEASE APPROVED <payload sha256>" phrase typed by the owner at the prompt.
@@ -525,6 +527,20 @@ admin_loopback_only() {
   [ "$listening" = 127.0.0.1:8081 ]
 }
 same_pid() { [ "$(systemctl show "$1" -p MainPID --value)" = "$2" ]; }
+public_hash() {
+  curl -sS --connect-timeout 2 --max-time 15 -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:8080$1" 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+# The shop serves the new page and every new page file byte for byte.
+storefront_checks() {
+  local relative
+  [ "$(public_hash /delivery-requests)" = "${NEW[server/index.html]}" ] || { printf 'ADMORD_POSTCHECK_FAILED: the shop does not serve the new page\n' >&2; return 1; }
+  # the home page is filled in by the server, so only the script it loads is compared
+  grep -q -- "src=\"/assets/index-MMTPd8z_-v4y-drview-r1.js\"" <<<"$(curl -sS --connect-timeout 2 --max-time 30 -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/ 2>/dev/null)" || { printf 'ADMORD_POSTCHECK_FAILED: the home page does not load the new main script\n' >&2; return 1; }
+  for relative in "${ADDED[@]}"; do
+    case "$relative" in server/assets/*) ;; *) continue ;; esac
+    [ "$(public_hash "/${relative#server/}")" = "${NEW[$relative]}" ] || { printf 'ADMORD_POSTCHECK_FAILED: %s is not served as released\n' "$relative" >&2; return 1; }
+  done
+}
 # All loopback, all read-only: every admin API request here is refused before anything is read.
 post_checks() {
   pc 1 "the admin service is not active" systemctl is-active --quiet "$ADMIN_UNIT" || return 1
@@ -540,8 +556,9 @@ post_checks() {
   pc 11 "public site exposed the admin orders route (expected 404)" wait_code 404 -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/api/admin/orders || return 1
   pc 12 "the public service is not active" systemctl is-active --quiet "$PUBLIC_UNIT" || return 1
   pc 13 "the tunnel is not active" systemctl is-active --quiet "$TUNNEL_UNIT" || return 1
-  pc 14 "the public service changed during an admin-only release" same_pid "$PUBLIC_UNIT" "$public_pid_before" || return 1
-  pc 15 "the tunnel changed during an admin-only release" same_pid "$TUNNEL_UNIT" "$tunnel_pid_before" || return 1
+  pc 16 "the shop page or one of its files is not served as released" storefront_checks || return 1
+  pc 14 "the public service changed although this release does not restart it" same_pid "$PUBLIC_UNIT" "$public_pid_before" || return 1
+  pc 15 "the tunnel changed although this release does not restart it" same_pid "$TUNNEL_UNIT" "$tunnel_pid_before" || return 1
 }
 restore_snapshot() {
   local rb="$1" relative
@@ -558,6 +575,7 @@ restore_snapshot() {
   done
   fsync_path "$APP_ROOT/admin" || return 1
   fsync_path "$APP_ROOT/server" || return 1
+  fsync_path "$APP_ROOT/server/assets" || return 1
 }
 verify_restored_snapshot() {
   local rb="$1" relative
@@ -642,7 +660,7 @@ require_terminal() {
 }
 
 run_deploy() {
-  local payload="$1" here preflight backup_stamp config_before staged_manifest relative answer
+  local payload="$1" here preflight backup_stamp config_before staged_manifest relative reference answer
   [ "${EUID:-$(id -u)}" -eq 0 ] || die "run from an interactive sudo terminal"
   case "$payload" in /*) ;; *) die "payload path must be absolute" ;; esac
   expect_file "$payload" || die "payload missing or unsafe"
@@ -697,7 +715,9 @@ run_deploy() {
   writes_started=1
 
   for relative in "${ADDED[@]}"; do
-    atomic_replace "$tmp/$relative" "$APP_ROOT/$relative" "$snapshot/admin/serve.py"
+    # a new file gets the owner and mode of its neighbour
+    case "$relative" in server/*) reference="$snapshot/server/index.html" ;; *) reference="$snapshot/admin/serve.py" ;; esac
+    atomic_replace "$tmp/$relative" "$APP_ROOT/$relative" "$reference"
   done
   for relative in "${REPLACED[@]}"; do
     atomic_replace "$tmp/$relative" "$APP_ROOT/$relative" "$snapshot/$relative"

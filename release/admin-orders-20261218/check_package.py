@@ -2,6 +2,7 @@
 """Offline rehearsal of V4Y-ADMORD-20261218.  Nothing here touches a server.
 
     <python with the project's test dependencies> -B release/admin-orders-20261218/check_package.py
+    ... check_package.py files preflight post | clean | failures refused   (three processes side by side are faster)
 
 The shipped deploy script is copied into a temporary folder with its paths pointed at a copy of the live layout, and
 its own run_deploy / run_rollback / on_exit / snapshot / manifest / data-guard functions run there for real.  Only what
@@ -36,6 +37,10 @@ DIST = HERE / "dist"
 BASH = shutil.which("bash") or "bash"
 PY = Path(sys.executable).as_posix()
 results: list[bool] = []
+# run everything, or only the parts named on the command line (separate processes can run at the same time)
+ALL_PARTS = ("files", "preflight", "post", "clean", "failures", "refused")
+PARTS = set(sys.argv[1:]) or set(ALL_PARTS)
+FILES = BUILD.release_files()
 sha = BUILD.sha
 
 
@@ -69,6 +74,11 @@ def baseline_files() -> dict[str, bytes]:
         done = subprocess.run(["git", "show", f"{BUILD.BASE_COMMIT}:{repo}"], cwd=BUILD.REPO, capture_output=True)
         if done.returncode == 0 and sha(done.stdout) == digest:
             found[live] = done.stdout
+    # the live shop page and its files (storefront/live, checked against the manifest by the builder)
+    live = HERE / "storefront" / "live"
+    found[BUILD.SHOP_INDEX] = (live / "index.html").read_bytes()
+    for chunk in live.glob("*" + BUILD.OLD_TAG):
+        found[f"server/assets/{chunk.name}"] = chunk.read_bytes()
     return found
 
 
@@ -181,8 +191,7 @@ def sandbox_script(paths: dict[str, Path], manifest_sha: str, new_manifest_sha: 
     for old, new in swaps.items():
         assert text.count(old) == 1, old
         text = text.replace(old, new)
-    real_new = sha(BUILD.new_manifest({p: sha(BUILD.show(BUILD.TARGET_COMMIT, r))
-                                       for p, r in {**BUILD.REPLACED, **BUILD.ADDED}.items()}))
+    real_new = sha(BUILD.new_manifest({p: sha(data) for p, data in FILES.items()}))
     assert text.count(f'EXPECTED_NEW_MANIFEST="{real_new}"') == 1
     text = text.replace(real_new, new_manifest_sha)
     assert text.count('[ "${EUID:-$(id -u)}" -eq 0 ] || die "run from an interactive sudo terminal"') == 2
@@ -221,10 +230,15 @@ def check_files() -> None:
           "package: the scripts pin this payload and this preflight")
     with zipfile.ZipFile(DIST / BUILD.PAYLOAD_NAME) as archive:
         members = {i.filename: archive.read(i) for i in archive.infolist()}
-    wanted = {**BUILD.REPLACED, **BUILD.ADDED}
-    check(set(members) == set(wanted) | {"candidate.sha256", "RELEASE_MANIFEST.json"}
+    wanted = {**BUILD.ADMIN_REPLACED, **BUILD.ADMIN_ADDED}
+    check(set(members) == set(FILES) | {"candidate.sha256", "RELEASE_MANIFEST.json"}
+          and all(members[p] == data for p, data in FILES.items())
           and all(members[p] == BUILD.show(BUILD.TARGET_COMMIT, r) for p, r in wanted.items()),
-          "package: the payload holds exactly the committed files")
+          "package: the payload holds exactly the committed admin files and the built shop files")
+    pages = [p for p in FILES if p.startswith("server/assets/")]
+    check(len(pages) == 56 and all(BUILD.OLD_TAG.encode() not in FILES[p] for p in pages)
+          and f'src="/assets/{BUILD.MAIN}{BUILD.NEW_TAG}"'.encode() in FILES[BUILD.SHOP_INDEX],
+          "package: 56 shop files with new names, none pointing back, and the page loads the new main file")
     head = subprocess.run(["git", "diff", "--name-only", BUILD.TARGET_COMMIT, "HEAD", "--", *wanted.values()],
                           cwd=BUILD.REPO, capture_output=True, text=True).stdout.strip()
     check(not head, "package: the branch has no later change to a released file", head)
@@ -233,7 +247,7 @@ def check_files() -> None:
 # -------------------------------------------------------------------------------------------------------- flow
 def check_flow(work: Path, base: dict[str, bytes]) -> None:
     payload_name = BUILD.PAYLOAD_NAME
-    new_files = {p: BUILD.show(BUILD.TARGET_COMMIT, r) for p, r in {**BUILD.REPLACED, **BUILD.ADDED}.items()}
+    new_files = FILES
     old_manifest = manifest_of(base)
     staged = [f"{sha(new_files[p]) if p in BUILD.REPLACED else h}  {p}"
               for h, p in (line.split("  ", 1) for line in old_manifest.decode().splitlines())]
@@ -269,48 +283,49 @@ def check_flow(work: Path, base: dict[str, bytes]) -> None:
         log = (root / "log").read_text().splitlines() if (root / "log").exists() else []
         return done, log, done.stdout + done.stderr
 
-    root, paths = prepare("ok")
-    before = tree_state(paths["app"])
-    done, log, out = deploy(root, paths)
-    check(done.returncode == 0 and "ADMORD_DEPLOYMENT=PASS" in out, "deploy: a clean run passes", out)
-    app = paths["app"]
-    check(all((app / p).exists() and (app / p).read_bytes() == data for p, data in new_files.items())
-          and (app / ".migration/artifact-files-remediated.sha256").read_bytes() == new_manifest,
-          "deploy: the five new files and the new manifest are in place")
-    changed = {p for p, h in tree_state(app).items() if before.get(p) != h}
-    check(changed == set(new_files) | {".migration/artifact-files-remediated.sha256"},
-          "deploy: nothing else in the app folder changed", str(changed))
-    order = [log.index(s) for s in ("backup", "admin_stop", "admin_start", "post_checks") if s in log]
-    check(len(order) == 4 and order == sorted(order) and not [l for l in log if l.startswith("systemctl")],
-          "deploy: backup, admin stop, start, checks in order; no other unit is stopped or restarted", str(log))
-    check("ADMORD_ORDERS_CHECK=OK orders_read=3" in out and "Test Person" not in out,
-          "deploy: the order list rules ran on the sandbox orders and printed a count only", out)
-    snapshot = next(paths["snapshots"].iterdir())
+    def clean_run_and_rollback():
+        root, paths = prepare("ok")
+        before = tree_state(paths["app"])
+        done, log, out = deploy(root, paths)
+        check(done.returncode == 0 and "ADMORD_DEPLOYMENT=PASS" in out, "deploy: a clean run passes", out)
+        app = paths["app"]
+        check(all((app / p).exists() and (app / p).read_bytes() == data for p, data in new_files.items())
+              and (app / ".migration/artifact-files-remediated.sha256").read_bytes() == new_manifest,
+              f"deploy: all {len(new_files)} released files and the new manifest are in place")
+        changed = {p for p, h in tree_state(app).items() if before.get(p) != h}
+        check(changed == set(new_files) | {".migration/artifact-files-remediated.sha256"},
+              "deploy: nothing else in the app folder changed", str(changed))
+        order = [log.index(s) for s in ("backup", "admin_stop", "admin_start", "post_checks") if s in log]
+        check(len(order) == 4 and order == sorted(order) and not [l for l in log if l.startswith("systemctl")],
+              "deploy: backup, admin stop, start, checks in order; no other unit is stopped or restarted", str(log))
+        check("ADMORD_ORDERS_CHECK=OK orders_read=3" in out and "Test Person" not in out,
+              "deploy: the order list rules ran on the sandbox orders and printed a count only", out)
+        snapshot = next(paths["snapshots"].iterdir())
 
-    def rollback(answer: str = "ROLLBACK ADMORD RELEASE"):
-        (paths["package"] / "answer.txt").write_bytes((answer + "\n").encode())
-        text = ((paths["package"] / BUILD.DEPLOY_NAME).read_text()
-                + f'\nrun_rollback "{posix(snapshot)}" < answer.txt\n')
-        (paths["package"] / "rb.sh").write_bytes(text.encode())
-        return subprocess.run([BASH, "rb.sh"], cwd=paths["package"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        def rollback(answer: str = "ROLLBACK ADMORD RELEASE"):
+            (paths["package"] / "answer.txt").write_bytes((answer + "\n").encode())
+            text = ((paths["package"] / BUILD.DEPLOY_NAME).read_text()
+                    + f'\nrun_rollback "{posix(snapshot)}" < answer.txt\n')
+            (paths["package"] / "rb.sh").write_bytes(text.encode())
+            return subprocess.run([BASH, "rb.sh"], cwd=paths["package"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
 
-    deployed = tree_state(app)
-    done = rollback("yes")
-    check(done.returncode != 0 and tree_state(app) == deployed, "rollback: a wrong phrase changes nothing")
-    original = (app / "admin/order_list.py").read_bytes()
-    (app / "admin/order_list.py").write_bytes(original + b"# later\n")
-    drifted = tree_state(app)
-    done = rollback()
-    check(done.returncode != 0 and tree_state(app) == drifted, "rollback: refused when a released file changed later")
-    (app / "admin/order_list.py").write_bytes(original)
-    manifest = app / ".migration/artifact-files-remediated.sha256"
-    manifest.write_bytes(new_manifest.replace(b"  admin/gst_engine.py", b"  admin/gst_engine2.py"))
-    done = rollback()
-    check(done.returncode != 0 and (app / "admin/order_list.py").exists(), "rollback: refused when a later release is live")
-    manifest.write_bytes(new_manifest)
-    done = rollback()
-    check(done.returncode == 0 and "ADMORD_ROLLBACK=PASS" in done.stdout and tree_state(app) == before,
-          "rollback: restores the old files and manifest and removes the added file", done.stdout + done.stderr)
+        deployed = tree_state(app)
+        done = rollback("yes")
+        check(done.returncode != 0 and tree_state(app) == deployed, "rollback: a wrong phrase changes nothing")
+        original = (app / "admin/order_list.py").read_bytes()
+        (app / "admin/order_list.py").write_bytes(original + b"# later\n")
+        drifted = tree_state(app)
+        done = rollback()
+        check(done.returncode != 0 and tree_state(app) == drifted, "rollback: refused when a released file changed later")
+        (app / "admin/order_list.py").write_bytes(original)
+        manifest = app / ".migration/artifact-files-remediated.sha256"
+        manifest.write_bytes(new_manifest.replace(b"  admin/gst_engine.py", b"  admin/gst_engine2.py"))
+        done = rollback()
+        check(done.returncode != 0 and (app / "admin/order_list.py").exists(), "rollback: refused when a later release is live")
+        manifest.write_bytes(new_manifest)
+        done = rollback()
+        check(done.returncode == 0 and "ADMORD_ROLLBACK=PASS" in done.stdout and tree_state(app) == before,
+              "rollback: restores the old files and manifest and removes the added files", done.stdout + done.stderr)
 
     def failing(case):
         name, label, env = case
@@ -320,12 +335,16 @@ def check_flow(work: Path, base: dict[str, bytes]) -> None:
         check(done.returncode != 0 and "ADMORD_AUTO_ROLLBACK=PASS" in out and tree_state(paths["app"]) == before
               and log[-1] == "admin_start", f"deploy: {label} is rolled back and the admin started again", out)
 
-    with ThreadPoolExecutor(2) as pool:
-        list(pool.map(failing, (("checks", "failed post-checks", {"CHECKS_FAIL": "1"}),
-                                ("start", "a new admin that does not start", {"ADMIN_FAILS": "1"}))))
+    def failures():
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(failing, (("checks", "failed post-checks", {"CHECKS_FAIL": "1"}),
+                                    ("start", "a new admin that does not start", {"ADMIN_FAILS": "1"}))))
 
     def add_order_list(paths):
         (paths["app"] / "admin/order_list.py").write_bytes(b"# already here\n")
+
+    def add_page_file(paths):
+        (paths["app"] / f"server/assets/{BUILD.MAIN}{BUILD.NEW_TAG}").write_bytes(b"// already here\n")
 
     def change_live(paths):
         (paths["app"] / "admin/order_documents.py").write_bytes(b"# changed\n")
@@ -355,19 +374,28 @@ def check_flow(work: Path, base: dict[str, bytes]) -> None:
             ("manifest", "an unknown live manifest", change_manifest, phrase, {}),
             ("module", "a changed live module", change_live, phrase, {}),
             ("added", "an existing order_list.py", add_order_list, phrase, {}),
+            ("page", "an existing new shop file", add_page_file, phrase, {}),
             ("orders", "orders the new rules cannot read", break_orders, phrase, {}),
             ("backup", "a failed backup", None, phrase, {"BACKUP_FAILS": "1"}))
-    with ThreadPoolExecutor(4) as pool:
-        list(pool.map(refused, cases))
+    def refusals():
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(refused, cases))
+
+    for name, part in (("clean", clean_run_and_rollback), ("failures", failures), ("refused", refusals)):
+        if name in PARTS:
+            part()
 
 
 # ------------------------------------------------------------------------------- the real post-checks, sandboxed
 class PublicStub(BaseHTTPRequestHandler):
+    pages = {"/": FILES[BUILD.SHOP_INDEX], "/delivery-requests": FILES[BUILD.SHOP_INDEX], "/api/health": b'{"status":"ok"}',
+             **{p[len("server"):]: data for p, data in FILES.items() if p.startswith("server/assets/")}}
+
     def do_GET(self):  # noqa: N802
-        ok = self.path == "/api/health"
-        self.send_response(200 if ok else 404)
+        body = self.pages.get(self.path)
+        self.send_response(404 if body is None else 200)
         self.end_headers()
-        self.wfile.write(b'{"status":"ok"}' if ok else b"{}")
+        self.wfile.write(b"{}" if body is None else body)
 
     def log_message(self, *args):
         pass
@@ -394,7 +422,7 @@ def check_post_checks(work: Path, base: dict[str, bytes]) -> None:
             check(False, "post-checks: the sandbox admin did not start")
             return
         paths = make_sandbox(work / "post", base)
-        new = {p: sha(BUILD.show(BUILD.TARGET_COMMIT, r)) for p, r in {**BUILD.REPLACED, **BUILD.ADDED}.items()}
+        new = {p: sha(data) for p, data in FILES.items()}
         stubs = ('\nexport PATH="$PATH:/mingw64/bin"\n'
                  f'ss() {{ printf "State R S Local Peer\\nLISTEN 0 5 127.0.0.1:{admin_port} 0.0.0.0:*\\n"; }}\n'
                  'systemctl() { case "$1" in show) echo "${PID_NOW:-111}" ;; *) return 0 ;; esac; }\n'
@@ -409,6 +437,10 @@ def check_post_checks(work: Path, base: dict[str, bytes]) -> None:
         done = run_bash(wrong + "\npost_checks && echo CHECKS_OK\n", work / "post-run")
         check("CHECKS_OK" not in done.stdout and "ADMORD_POSTCHECK_FAILED 5" in done.stderr,
               "post-checks: a different served admin.js fails and is named", done.stderr)
+        wrong = script.replace(new[f"server/assets/delivery-request-view-v4y-drview-r1.js"], "f" * 64)
+        done = run_bash(wrong + "\npost_checks && echo CHECKS_OK\n", work / "post-run")
+        check("CHECKS_OK" not in done.stdout and "ADMORD_POSTCHECK_FAILED 16" in done.stderr,
+              "post-checks: a shop file served differently fails", done.stderr)
         done = run_bash(script + "\npost_checks && echo CHECKS_OK\n", work / "post-run", PID_NOW="999")
         check("CHECKS_OK" not in done.stdout and "ADMORD_POSTCHECK_FAILED 14" in done.stderr,
               "post-checks: a restarted public service fails", done.stderr)
@@ -460,10 +492,16 @@ def main() -> int:
           f"sandbox: {len(base)} live admin files taken from {BUILD.BASE_COMMIT}")
     with tempfile.TemporaryDirectory(prefix="admord-check-") as folder:
         work = Path(folder).resolve()
-        check_files()
+        if PARTS - set(ALL_PARTS):
+            sys.exit(f"unknown part; choose from {ALL_PARTS}")
+        if "files" in PARTS:
+            check_files()
         with ThreadPoolExecutor(3) as pool:
-            jobs = [pool.submit(check_flow, work / "flow", base), pool.submit(check_preflight, work, base),
-                    pool.submit(check_post_checks, work, base)]
+            jobs = [pool.submit(check_flow, work / "flow", base)] if PARTS & {"clean", "failures", "refused"} else []
+            if "preflight" in PARTS:
+                jobs.append(pool.submit(check_preflight, work, base))
+            if "post" in PARTS:
+                jobs.append(pool.submit(check_post_checks, work, base))
             for job in jobs:
                 job.result()
     print(f"RESULT {sum(results)}/{len(results)} passed")

@@ -1,29 +1,35 @@
-# Runbook: admin Orders list improvements (V4Y-ADMORD-20261218)
+# Runbook: admin Orders list and Delivery Requests page (V4Y-ADMORD-20261218)
 
 For the owner, who runs the root steps on the server. **Nothing here has been run on production.** The deploy script asks for an exact phrase that only the owner types.
 
-**Only the admin service restarts.** The shop and checkout keep running.
+**Only the admin service restarts.** The shop and checkout keep running; the new Delivery Requests page appears on the next page load.
 
 ## Read this first
 - Deploy only if both `reviews/TESTER.md` and `reviews/SECURITY.md` say PASS **for the hashes in the Files table below**.
 - **Built on the live files of 18 December 2026** (integrity manifest `42e0f2cf…`). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
-- **Another change is waiting to be deployed** (delivery request screens, branch `dev/delivery-requests-ux-20261218`, shop pages only). Whichever of the two goes second is refused until it is rebuilt.
+- **This package also carries the Delivery Requests redesign** (commit `3d8d5ce`, branch `dev/delivery-requests-ux-20261218`). Do not release that separately.
+- **One sentence on the new page is not always true:** "If money is deducted but the order doesn't confirm, it's refunded automatically." When a payment succeeds but stock cannot be confirmed, the order waits for your review and you refund it yourself. Change the sentence first if you do not want to promise this.
 
-## What changes (admin only)
+## What changes in the admin
 - Orders: 25 per page (50 or 100 if you choose), search as you type over all orders, quick filters with counts (pinned with the search while you scroll), date ranges, a strip with today's orders and COD to collect.
 - Order cards: shorter, with a status timeline, one clear next-step button, the rest under "More".
 - A confirmation before cancelling, refunding or marking money collected.
 - Menu in groups; on a phone it opens from the button.
 - "No bill" / "Bill linked" badge for supplier bills, and a filter for orders without one.
 - Printable 50 × 75 mm parcel labels, one or many.
-- Customers see nothing different. Payment, refund, cancellation, COD, GST, order total and tracking code are not changed.
+- Payment, refund, cancellation, COD, GST, order total and tracking code are not changed.
+
+## What customers see
+Only the Delivery Requests page (`/delivery-requests`) looks different: new cards with progress steps, price breakdown, the payment buttons, "Ask about this order" on WhatsApp, and past requests folded away. The buttons call the same payment, cash on delivery and cancel code as before.
 
 ## What changes on the server
 | What | Change |
 |---|---|
 | Admin program | `admin/serve.py` replaced, `admin/order_list.py` added |
 | Admin page | `admin/admin/admin.js`, `admin.css`, `index.html` replaced |
-| Integrity manifest | 4 rows updated, 1 added |
+| Shop page | `server/index.html` replaced (it now loads the new main file) |
+| Shop page files | 56 added to `server/assets` with new names (browsers keep these files for a year); the old ones stay |
+| Integrity manifest | 5 rows updated, 57 added |
 | Database, orders, payments, customers, products, public program, credentials, backup setup | Not touched. A fresh backup is taken first |
 
 ## Before you start
@@ -81,12 +87,20 @@ Close old admin tabs, open a new one, sign in and press Ctrl+F5. **An admin page
 5. Print one label and scan its QR code with your phone.
 6. On your phone: the menu opens and closes, and nothing scrolls sideways.
 
+## Browser check (shop)
+Sign in on vibe4you.in as a test customer who has delivery requests, on your phone and on a computer.
+1. The home page, a product page and the cart still work.
+2. Delivery Requests shows your requests; the amounts equal the quotes in the admin.
+3. On a quoted request, the pay button opens the payment window. Close it without paying.
+4. "Ask about this order" opens WhatsApp to the right number (80858 10758). "Can't find a product? Request it" is in the page footer, not inside a card.
+Do not press the cash on delivery or cancel buttons on a real customer's request.
+
 ## If something is wrong
 ```
 cd /root/admord && ./ADMORD_DEPLOY.sh --rollback <rollback_snapshot path from step C>
 #   prompt: Type ROLLBACK ADMORD RELEASE to continue:
 ```
-Run nothing else on the server while a rollback is in progress. It refuses, changing nothing, if a later release has been deployed. Success line: `ADMORD_ROLLBACK=PASS ...`. Reload the admin page afterwards.
+Run nothing else on the server while a rollback is in progress. It refuses, changing nothing, if a later release has been deployed. Success line: `ADMORD_ROLLBACK=PASS ...`. Reload the admin page afterwards. A rollback also removes the new shop page files: a customer who already has the new page open may need to reload it. If the shop page is changed and released again later, it needs new file names.
 
 **If the connection or power drops in the middle of a deploy** and the admin page does not start, run nothing else: `--rollback` refuses a half-finished install. Keep the output and the folder `/var/backups/vibe4you-production/release-snapshots/v4y-admord-*` and get the old files restored by hand from it. Running step C inside `tmux` protects against a dropped connection.
 
@@ -97,4 +111,4 @@ Run nothing else on the server while a rollback is in progress. It refuses, chan
 | ADMORD_DEPLOY.sh | `@@DEPLOY_SHA256@@` |
 | ADMORD_PREFLIGHT_READONLY.sh | `@@PREFLIGHT_SHA256@@` |
 
-How it was made: the scripts come from the 4 December admin-only release script with the later hardenings of 16 December. Checked offline against copies of the live files; the new Python compiles with the server's Python. Not rehearsed on a test VM.
+How it was made: the scripts come from the 4 December admin-only release script with the later hardenings of 16 December. The shop page files are copies of the live ones with new names, plus the new page. Checked offline against copies of the live files and in a browser with made-up data; the new Python compiles with the server's Python. Not rehearsed on a test VM.
