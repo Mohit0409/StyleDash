@@ -52,3 +52,4 @@ server/admin/delivery-zone-map.js -text
 server/admin/index.html -text
 server/admin/leaflet.css -text
 server/admin/leaflet.js -text
+scripts/order_list.py -text

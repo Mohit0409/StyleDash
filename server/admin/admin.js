@@ -9,8 +9,15 @@ let currentExternalPaymentReport = null;
 let customerPage = 1;
 let customerPageSize = 50;
 let gstInvoiceReady = false;
-const DEFAULT_ORDER_FILTERS = Object.freeze({status:'all', payment:'all', fulfillment:'required'}); // 'required' = customer orders
+const DEFAULT_ORDER_FILTERS = Object.freeze({status:'all', payment:'all', fulfillment:'required', quick:'', range:'all', from:'', to:''}); // 'required' = customer orders
+const EVERY_ORDER_FILTERS = Object.freeze({...DEFAULT_ORDER_FILTERS, fulfillment:'all'});
+const ORDER_PAGE_SIZES = [25, 50, 100];
 let orderFilters = {...DEFAULT_ORDER_FILTERS};
+let orderPage = 1;
+let orderPageSize = ORDER_PAGE_SIZES[0];
+let orderMeta = {pagination:{page:1,pageSize:25,total:0,totalPages:1}, counts:{}, summary:{}, facets:{}};
+let orderRequest = 0; // only the newest list request may draw
+let orderAllMatching = null; // set when "Select all N matching orders" is on
 let currentShopProducts = [];
 let shopProductStores = [];
 let shopProductFilter = 'all';
@@ -233,7 +240,7 @@ byId('totp-form').addEventListener('submit', async event => {
 byId('logout').addEventListener('click', async () => { try { await api('/api/admin/logout',{method:'POST',body:'{}'}); } finally { location.reload(); } });
 byId('tabs').addEventListener('click', event => { const button=event.target.closest('[data-tab]'); if(!button)return; activeTab=button.dataset.tab; document.querySelectorAll('[data-tab]').forEach(item=>item.classList.toggle('active',item===button)); loadTab(activeTab); });
 byId('search-form').addEventListener('submit', event => {
-  event.preventDefault();if(activeTab==='shop-products')shopProductPagination.page=1;if(activeTab==='customers')customerPage=1;loadTab(activeTab);
+  event.preventDefault();if(activeTab==='orders')orderPage=1;if(activeTab==='shop-products')shopProductPagination.page=1;if(activeTab==='customers')customerPage=1;loadTab(activeTab);
 });
 byId('content').addEventListener('error', event => { const image=event.target.closest?.('.inventory-thumbnail'); if(!image)return; let sources=[]; try{sources=JSON.parse(decodeURIComponent(image.dataset.sources||''));}catch{} const next=Number(image.dataset.index||0)+1; if(next<sources.length){image.dataset.index=String(next);image.src=sources[next];return;} const fallback=document.createElement('span'); fallback.className='inventory-thumbnail-fallback'; fallback.setAttribute('role','img'); fallback.setAttribute('aria-label','Product image unavailable'); fallback.textContent='No image'; image.replaceWith(fallback); }, true);
 byId('content').addEventListener('change', event => {
@@ -242,7 +249,9 @@ byId('content').addEventListener('change', event => {
   const externalMonth=event.target.closest('[data-external-payment-month]');
   if(externalMonth){externalPaymentMonth=externalMonth.value;loadTab('orders');return;}
   const orderControl=event.target.closest('[data-order-filter]');
-  if(orderControl){orderFilters[orderControl.dataset.orderFilter]=orderControl.value;renderOrdersView();return;}
+  if(orderControl){orderFilters[orderControl.dataset.orderFilter]=orderControl.value;orderPage=1;reloadOrders().catch(cause=>error(cause.message));return;}
+  const orderSizeControl=event.target.closest('[data-order-page-size]');
+  if(orderSizeControl){orderPageSize=Number(orderSizeControl.value);orderPage=1;reloadOrders().catch(cause=>error(cause.message));return;}
   const shopControl=event.target.closest('[data-shop-product-filter]');
   if(shopControl){shopProductFilter=shopControl.value;shopProductPagination.page=1;loadTab(activeTab);return;}
   const customerSizeControl=event.target.closest('[data-customer-page-size]');
@@ -255,10 +264,11 @@ byId('content').addEventListener('change', event => {
   if(bulkAll){
     const resource=bulkAll.dataset.bulkSelectAll;
     byId('content').querySelectorAll(`[data-bulk-select="${resource}"]`).forEach(box=>{box.checked=bulkAll.checked;const key=`${resource}:${box.value}`;box.checked?bulkSelection.add(key):bulkSelection.delete(key);});
+    if(resource==='orders')endOrderMatchingSelection();
     syncBulkSelectionUi(resource);return;
   }
   const bulk=event.target.closest('[data-bulk-select]');
-  if(bulk){const key=`${bulk.dataset.bulkSelect}:${bulk.value}`;bulk.checked?bulkSelection.add(key):bulkSelection.delete(key);syncBulkSelectionUi(bulk.dataset.bulkSelect);}
+  if(bulk){const key=`${bulk.dataset.bulkSelect}:${bulk.value}`;bulk.checked?bulkSelection.add(key):bulkSelection.delete(key);if(bulk.dataset.bulkSelect==='orders')endOrderMatchingSelection();syncBulkSelectionUi(bulk.dataset.bulkSelect);}
 });
 
 function status(message) { byId('app-status').textContent = message || ''; }
@@ -1006,8 +1016,8 @@ const BULK_PRODUCT_FEATURE_ACTIONS={
   'try-at-home-enable':{feature:'tryAtHomeEnabled',enabled:true,label:'Enable Try at Home'},
   'try-at-home-disable':{feature:'tryAtHomeEnabled',enabled:false,label:'Disable Try at Home'},
 };
-function bulkToolbar(resource,statuses){return `<div class="actions bulk-toolbar"><label class="bulk-select bulk-select-all"><input type="checkbox" id="bulk-select-all-${resource}" data-bulk-select-all="${resource}"> ${resource==='products'?'Select all on this page':'Select all'}</label><span><strong id="bulk-count-${resource}">0</strong> selected</span><select data-bulk-target="${resource}"><option value="">Bulk action...</option>${statuses.map(value=>`<option value="${value}">${escapeText(resource==='products'&&value==='UNPUBLISH'?'Unpublish selected':resource==='products'&&value==='REMOVE'?'Remove selected (archive)':value==='SET_COMMISSION'?'Set commission':value==='SET_GST'?'Set GST / HSN':value.replaceAll('_',' '))}</option>`).join('')}${resource==='products'?Object.entries(BULK_PRODUCT_FEATURE_ACTIONS).map(([value,setting])=>`<option value="${value}">${escapeText(setting.label)}</option>`).join(''):''}</select><button data-action="bulk-transition" data-resource="${resource}">Apply once</button></div>`;}
-function syncBulkSelectionUi(resource){const boxes=[...byId('content').querySelectorAll(`[data-bulk-select="${resource}"]`)];const selected=boxes.filter(box=>box.checked).length;const count=byId(`bulk-count-${resource}`);if(count)count.textContent=String(selected);const selectAll=byId(`bulk-select-all-${resource}`);if(selectAll){selectAll.checked=boxes.length>0&&selected===boxes.length;selectAll.indeterminate=selected>0&&selected<boxes.length;selectAll.disabled=boxes.length===0;}}
+function bulkToolbar(resource,statuses){return `<div class="actions bulk-toolbar"><label class="bulk-select bulk-select-all"><input type="checkbox" id="bulk-select-all-${resource}" data-bulk-select-all="${resource}"> ${resource==='products'||resource==='orders'?'Select all on this page':'Select all'}</label><span><strong id="bulk-count-${resource}">0</strong> selected</span><select data-bulk-target="${resource}"><option value="">Bulk action...</option>${statuses.map(value=>`<option value="${value}">${escapeText(resource==='products'&&value==='UNPUBLISH'?'Unpublish selected':resource==='products'&&value==='REMOVE'?'Remove selected (archive)':value==='SET_COMMISSION'?'Set commission':value==='SET_GST'?'Set GST / HSN':value.replaceAll('_',' '))}</option>`).join('')}${resource==='products'?Object.entries(BULK_PRODUCT_FEATURE_ACTIONS).map(([value,setting])=>`<option value="${value}">${escapeText(setting.label)}</option>`).join(''):''}</select><button data-action="bulk-transition" data-resource="${resource}">Apply once</button></div>`;}
+function syncBulkSelectionUi(resource){const boxes=[...byId('content').querySelectorAll(`[data-bulk-select="${resource}"]`)];const selected=boxes.filter(box=>box.checked).length;const count=byId(`bulk-count-${resource}`);if(count)count.textContent=String(resource==='orders'&&orderAllMatching?orderAllMatching.length:selected);if(resource==='orders')syncOrderSelectBanner(boxes.length,selected);const selectAll=byId(`bulk-select-all-${resource}`);if(selectAll){selectAll.checked=boxes.length>0&&selected===boxes.length;selectAll.indeterminate=selected>0&&selected<boxes.length;selectAll.disabled=boxes.length===0;}}
 function addBulkControls(resource,statuses,selector){for(const key of [...bulkSelection])if(key.startsWith(`${resource}:`))bulkSelection.delete(key);const root=byId('content');root.querySelector('h2')?.insertAdjacentHTML('afterend',bulkToolbar(resource,statuses));const seen=new Set();root.querySelectorAll(selector).forEach(container=>{const id=resource==='orders'?container.querySelector('h3')?.textContent:container.querySelector('[data-id]')?.dataset.id;if(!id||seen.has(id))return;seen.add(id);container.insertAdjacentHTML('afterbegin',`<label class="bulk-select"><input type="checkbox" data-bulk-select="${resource}" value="${escapeText(id)}"> Select</label>`);});syncBulkSelectionUi(resource);}
 async function bulkSetProductCommission(ids){
   const items=ids.map(id=>currentShopProducts.find(product=>product.id===id));
@@ -1367,7 +1377,10 @@ byId('content').addEventListener('click', async event => {
       return;
     }
     if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
-    if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};if(!byId('search').value){renderOrdersView();return;}byId('search').value='';}
+    if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};orderPage=1;byId('search').value='';await reloadOrders();return;}
+    if(action==='order-page'){orderPage=Number(button.dataset.page)||1;await reloadOrders();byId('content').scrollIntoView();return;}
+    if(action==='order-select-matching'){await selectAllMatchingOrders();return;}
+    if(action==='order-clear-selection'){clearOrderSelection();return;}
     if(action==='show-order'){await showOrder(button.dataset.id);return;}
     if(action==='create-owner') await createOwnerAccount();
     if(action==='save-delivery-zone-draft') await saveDeliveryZoneDraft();
@@ -1398,7 +1411,7 @@ byId('content').addEventListener('click', async event => {
     if(action==='outside-delivery-quote'){const request=(window.__outsideDeliveryRequests||[]).find(item=>item.id===button.dataset.id);if(!request)throw new Error('Delivery request not found.');if(!await quoteOutsideDelivery(request))return;}
     if(action==='outside-delivery-reject'){const request=(window.__outsideDeliveryRequests||[]).find(item=>item.id===button.dataset.id);if(!request)throw new Error('Delivery request not found.');if(!await rejectOutsideDelivery(request))return;}
     if(action==='outside-delivery-external-payment'){const request=(window.__outsideDeliveryRequests||[]).find(item=>item.id===button.dataset.id);if(!request)throw new Error('Delivery request not found.');if(!await confirmOutsideDeliveryPayment(request))return;}
-    if(action==='outside-delivery-linked-order'){byId('search').value=button.dataset.id;byId('tabs').querySelector('[data-tab="orders"]').click();return;}
+    if(action==='outside-delivery-linked-order'){orderFilters={...EVERY_ORDER_FILTERS};orderPage=1;byId('search').value=button.dataset.id;byId('tabs').querySelector('[data-tab="orders"]').click();return;}
     if(action==='outside-delivery-followup'){outsideFollowupOnly=!outsideFollowupOnly;outsideDeliveryPage=1;renderOutsideDeliveryRequests(window.__outsideDeliveryRequests||[]);return;}
     if(action==='outside-delivery-page'){outsideDeliveryPage=Number(button.dataset.page);renderOutsideDeliveryRequests(window.__outsideDeliveryRequests||[]);return;}
     if(action==='create-manual-order'){if(!await createManualOrder())return;}
@@ -1495,10 +1508,11 @@ async function loadTab(tab) {
   error(''); byId('content').innerHTML='<p>Loading…</p>';
   try {
     const query=encodeURIComponent(byId('search').value.trim());
+    const orderTicket=tab==='orders'?++orderRequest:0;
     const searchLabels={orders:'orders, customers or products','outside-delivery':'requests, products, stores or destinations',vendors:'shops, owners or contact details','shop-products':'products, brands or shops','shop-product-requests':'products, shops or requests',inventory:'products, variants or sizes','product-reviews':'products, customers or review text','store-reviews':'stores, customers or review text',customers:'customers, email or mobile','customer-requests':'products, customers or mobile','payment-alerts':'alerts, orders or payment references',audit:'audit actions, targets or results'};
     if(searchLabels[tab])byId('search').placeholder=`Search ${searchLabels[tab]}`;
     byId('search-form').hidden=!['orders','outside-delivery','vendors','shop-products','shop-product-requests','inventory','product-reviews','store-reviews','customers','customer-requests','payment-alerts','audit'].includes(tab);
-    if(tab==='orders'){const [orders,invoiceSetup,external]=await Promise.all([api(`/api/admin/orders?q=${query}`),api('/api/admin/invoicing/status'),api(`/api/admin/external-payments?month=${encodeURIComponent(externalPaymentMonth)}`)]);gstInvoiceReady=invoiceSetup.enabled===true;currentExternalPaymentReport=external.report;renderOrders(orders.orders);return;}
+    if(tab==='orders'){const [orders,invoiceSetup,external]=await Promise.all([api(`/api/admin/orders?${orderQuery()}`),api('/api/admin/invoicing/status'),api(`/api/admin/external-payments?month=${encodeURIComponent(externalPaymentMonth)}`)]);gstInvoiceReady=invoiceSetup.enabled===true;currentExternalPaymentReport=external.report;if(orderTicket===orderRequest&&activeTab==='orders')showOrders(orders);return;}
     if(tab==='outside-delivery'){const outside=await api('/api/admin/outside-delivery-requests');deliveryTeam=Array.isArray(outside.team)?outside.team:null;renderOutsideDeliveryRequests(outside.requests);return;}
     if(tab==='customer-requests'){renderCustomerRequests((await api('/api/admin/customer-product-requests')).requests);return;}
     if(tab==='vendors'){renderVendors((await api('/api/admin/vendors')).applications);addBulkControls('vendors',['UNDER_REVIEW','APPROVED','REJECTED','ACTIVE','SUSPENDED'],'.card');return;}
@@ -1573,12 +1587,61 @@ function matchesAdminSearch(item,fields){const q=adminSearch();return !q||fields
 function adminFilterBar(label,controls,shown,total){return `<section class="order-filters" aria-label="${escapeText(label)}">${controls.join('')}<div class="order-filter-summary"><span><strong>${shown}</strong> of ${total}</span></div></section>`;}
 function adminSelect(label,key,values,selected){return `<label>${escapeText(label)}<select data-admin-filter="${escapeText(key)}">${filterOptions(values,selected)}</select></label>`;}
 function renderOrders(orders){currentOrders=Array.isArray(orders)?orders:[];renderOrdersView();}
+function orderQuery(extra={}){
+  const params=new URLSearchParams({q:byId('search').value.trim(),page:String(orderPage),pageSize:String(orderPageSize)});
+  for(const [key,value] of Object.entries({...orderFilters,...extra}))if(value)params.set(key,value);
+  return params.toString();
+}
+function showOrders(data){
+  orderMeta=data;
+  orderPage=data.pagination.page;
+  renderOrders(data.orders);
+}
+// Fetch the list again for new filters or another page, keeping the page on screen meanwhile.
+async function reloadOrders(){
+  const ticket=++orderRequest;
+  error('');
+  const data=await api(`/api/admin/orders?${orderQuery()}`);
+  if(ticket===orderRequest&&activeTab==='orders')showOrders(data);
+}
+function orderPagerMarkup(){
+  const {page,totalPages}=orderMeta.pagination;
+  if(totalPages<=1)return '';
+  return `<nav class="order-pager" aria-label="Order pages"><button class="secondary" data-action="order-page" data-page="${page-1}"${page<=1?' disabled':''}>Previous</button><span>Page ${page} of ${totalPages}</span><button class="secondary" data-action="order-page" data-page="${page+1}"${page>=totalPages?' disabled':''}>Next</button></nav>`;
+}
+async function selectAllMatchingOrders(){
+  const data=await api(`/api/admin/orders?${orderQuery()}&idsOnly=1`);
+  orderAllMatching=data.records;
+  for(const record of orderAllMatching)bulkSelection.add(`orders:${record.id}`);
+  byId('content').querySelectorAll('[data-bulk-select="orders"]').forEach(box=>{box.checked=true;});
+  syncBulkSelectionUi('orders');
+}
+function endOrderMatchingSelection(){
+  if(!orderAllMatching)return;
+  orderAllMatching=null;
+  const ticked=new Set([...byId('content').querySelectorAll('[data-bulk-select="orders"]')].filter(box=>box.checked).map(box=>`orders:${box.value}`));
+  for(const key of [...bulkSelection])if(key.startsWith('orders:')&&!ticked.has(key))bulkSelection.delete(key);
+}
+function clearOrderSelection(){
+  orderAllMatching=null;
+  for(const key of [...bulkSelection])if(key.startsWith('orders:'))bulkSelection.delete(key);
+  byId('content').querySelectorAll('[data-bulk-select="orders"]').forEach(box=>{box.checked=false;});
+  syncBulkSelectionUi('orders');
+}
+// After the whole page is ticked, offer the rest of the matching orders.
+function syncOrderSelectBanner(boxes,ticked){
+  const banner=byId('order-select-banner');
+  if(!banner)return;
+  const total=orderMeta.pagination.total;
+  if(orderAllMatching)banner.innerHTML=`<span>All ${orderAllMatching.length} matching orders are selected.</span> <button type="button" class="link-button" data-action="order-clear-selection">Clear selection</button>`;
+  else if(boxes>0&&ticked===boxes&&total>boxes)banner.innerHTML=`<span>The ${boxes} orders on this page are selected.</span> <button type="button" class="link-button" data-action="order-select-matching">Select all ${total} matching orders</button>`;
+  else banner.innerHTML='';
+  banner.hidden=!banner.innerHTML;
+}
 // Scroll to an order named on another card, loading it through search when it is not on the page.
 async function showOrder(id){
   const find=()=>[...byId('content').querySelectorAll('.order-card')].find(card=>card.querySelector('h3')?.textContent===id);
-  const everything={status:'all',payment:'all',fulfillment:'all'};
-  if(!find()&&currentOrders.some(order=>order.id===id)){orderFilters={...everything};renderOrdersView();}
-  if(!find()){orderFilters={...everything};byId('search').value=id;await loadTab('orders');}
+  if(!find()){orderFilters={...EVERY_ORDER_FILTERS};orderPage=1;byId('search').value=id;await loadTab('orders');}
   const card=find();
   if(!card)throw new Error(`Order ${id} was not found.`);
   card.scrollIntoView({behavior:'smooth',block:'start'});
@@ -1649,17 +1712,10 @@ function refundRequestMarkup(order){
 }
 function exchangeRequestsMarkup(order){return (order.exchangeRequests||[]).map(request=>{const actions=[];if(request.status==='requested')actions.push(`<button class="success" data-action="exchange-status" data-order-id="${escapeText(order.id)}" data-id="${escapeText(request.id)}" data-value="approved">Approve & reserve ${escapeText(request.targetSize)}</button>`,`<button class="danger" data-action="exchange-status" data-order-id="${escapeText(order.id)}" data-id="${escapeText(request.id)}" data-value="rejected">Reject</button>`);if(request.status==='approved'&&request.feePaid!==true)actions.push(`<button class="success" data-action="mark-exchange-fee-paid" data-order-id="${escapeText(order.id)}" data-id="${escapeText(request.id)}">Collect Rs ${escapeText(request.feeDue)} fee</button>`);if(request.status==='approved')actions.push(`<button class="success" data-action="exchange-status" data-order-id="${escapeText(order.id)}" data-id="${escapeText(request.id)}" data-value="completed">Complete exchange</button>`,`<button class="danger" data-action="exchange-status" data-order-id="${escapeText(order.id)}" data-id="${escapeText(request.id)}" data-value="rejected">Reject & release stock</button>`);return `<div class="order-cancellation"><strong>Exchange: ${escapeText(request.sourceSize)} to ${escapeText(request.targetSize)}</strong><span>Status: ${escapeText(request.status)} | Fee: Rs ${escapeText(request.feeDue)} (${request.feePaid===true?'paid':'due'})</span>${actions.length?`<div class="actions">${actions.join('')}</div>`:''}</div>`;}).join('');}
 function renderOrdersView(){
-  const filtered=currentOrders.filter(order=>{
-    const paymentTest=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
-    if(orderFilters.status!=='all'&&order.status!==orderFilters.status)return false;
-    if(orderFilters.payment!=='all'&&order.paymentStatus!==orderFilters.payment)return false;
-    if(orderFilters.fulfillment==='required'&&paymentTest)return false;
-    if(orderFilters.fulfillment==='test'&&!paymentTest)return false;
-    return true;
-  });
-  const orderStatuses=currentOrders.map(order=>order.status);
-  const paymentStatuses=currentOrders.map(order=>order.paymentStatus);
-  const filters=`<section class="order-filters" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderStatuses,orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(paymentStatuses,orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label><div class="order-filter-summary"><span><strong>${filtered.length}</strong> of ${currentOrders.length} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
+  const filtered=currentOrders;
+  const {page,pageSize,total}=orderMeta.pagination;
+  const first=total?(page-1)*pageSize+1:0,last=total?first+filtered.length-1:0;
+  const filters=`<section class="order-filters" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderMeta.facets.statuses||[],orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(orderMeta.facets.paymentStatuses||[],orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label><label>Per page<select data-order-page-size>${ORDER_PAGE_SIZES.map(size=>`<option value="${size}"${size===orderPageSize?' selected':''}>${size}</option>`).join('')}</select></label><div class="order-filter-summary"><span>Showing <strong>${first}–${last}</strong> of ${total} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
   const cards=filtered.map(order=>{
     const paymentTest=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
     const tone=statusTone(order.status);
@@ -1679,7 +1735,7 @@ function renderOrdersView(){
     const codAdvance=order.paymentMethod==='cod'&&Number(order.codAdvanceAmount||0)>0?`<div class="order-cancellation"><strong>COD advance</strong><span>Rs ${escapeText(order.codAdvanceAmount)} online ${order.codAdvancePaid===true?'paid':'pending'} | Rs ${escapeText(codDue)} due at delivery</span></div>`:'';
     return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong></div></div><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
   }).join('');
-  byId('content').innerHTML=`<h2>Recent orders</h2>${filters}<div class="grid">${cards||'<p>No orders match the selected filters.</p>'}</div>`;
+  byId('content').innerHTML=`<h2>Recent orders</h2>${filters}<div class="grid">${cards||'<p>No orders match the selected filters.</p>'}</div>${orderPagerMarkup()}`;
   const createButton=document.createElement('button');createButton.className='success';createButton.dataset.action='create-manual-order';createButton.textContent='Create Manual Order';
   byId('content').querySelector('h2').after(createButton);
   byId('content').querySelectorAll('.order-card').forEach(card=>{
@@ -1724,7 +1780,10 @@ function renderOrdersView(){
     }
   });
   byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(!order)return;const marker=card.querySelector('.actions')||card.lastElementChild;marker?.insertAdjacentHTML('beforebegin',(requestOnCardFace(order)?cancellationRequestMarkup(order):'')+refundRequestMarkup(order)+exchangeRequestsMarkup(order));});
+  orderAllMatching=null;
   addBulkControls('orders',ORDER_BULK_STATUSES,'.order-card');
+  byId('content').querySelector('.bulk-toolbar').insertAdjacentHTML('afterend','<p id="order-select-banner" class="order-select-banner" role="status" hidden></p>');
+  syncBulkSelectionUi('orders');
   if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
 }
 function renderExternalPaymentReport(report){

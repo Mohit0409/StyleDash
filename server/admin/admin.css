@@ -82,6 +82,8 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .order-history ul{margin:8px 0 0;padding-left:18px}
 .order-history li{margin-bottom:6px;overflow-wrap:anywhere}
 .order-highlight{outline:3px solid #146c36;outline-offset:3px}
+.order-pager{display:flex;justify-content:center;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}
+.order-select-banner{margin:-6px 0 14px;padding:10px 12px;border-radius:10px;background:#eef6e8;color:#24421a;font-size:13px}
 .call-link{display:inline-block;margin-left:6px;padding:5px 12px;border:1px solid currentColor;border-radius:9px;color:inherit;font-size:12px;font-weight:800;text-decoration:none}
 .when summary{cursor:pointer;list-style:none;text-decoration:underline dotted;text-underline-offset:3px}
 .when summary::-webkit-details-marker{display:none}

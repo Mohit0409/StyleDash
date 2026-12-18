@@ -100,6 +100,11 @@ except ModuleNotFoundError:
     from scripts.order_changes import OrderChangeError, OrderChanges
 
 try:
+    import order_list
+except ModuleNotFoundError:
+    from scripts import order_list
+
+try:
     import product_requests
 except ModuleNotFoundError:  # Repository test import path.
     from scripts import product_requests
@@ -676,16 +681,43 @@ class AdminApplication:
         })
         return result
 
-    def list_orders(self, query: str = "") -> list[dict[str, Any]]:
-        needle = query.strip().casefold()[:100]
+    def order_page(self, params: dict[str, list[str]], *, every: bool = False) -> dict[str, Any]:
+        """One page of the Orders list, with the counts shown above it. Read-only."""
+        query = order_list.parse_params(params)
+        # The lock is shared with checkout, so only the list is copied inside it. Taking the lock reads the file
+        # into new objects, so these records are not changed underneath us afterwards.
         with self.payments.store.lock:
             orders = list(self.payments.store.state["orders"].values())
-            if needle:
-                orders = [order for order in orders if needle in str(order.get("id", "")).casefold()]
-            selected = [dict(order) for order in sorted(orders, key=lambda item: item.get("createdAt", ""), reverse=True)[:250]]
-            changes = self.order_changes.histories([str(order.get("id") or "") for order in selected])
         book = self._gst_book()
-        return [self._order_for_admin(order, book, changes.get(str(order.get("id") or ""), [])) for order in selected]
+        today = datetime.now(order_list.IST).date()
+        found = order_list.select(orders, query, today, lambda order: self._gst_missing(order, book))
+        matching = found.pop("matching")
+        if (params.get("idsOnly") or [""])[0] == "1":
+            return {"records": [order_list.bulk_record(order) for order in matching]}
+        if every:
+            selected, pagination = matching, {}
+        else:
+            selected, pagination = order_list.paginate(matching, query["page"], query["pageSize"])
+        with self.payments.store.lock:
+            changes = self.order_changes.histories([str(order.get("id") or "") for order in selected])
+        rows = []
+        for order in selected:
+            row = self._order_for_admin(dict(order), book, changes.get(str(order.get("id") or ""), []))
+            row["needsTracking"] = order_list.needs_tracking(order)
+            rows.append(row)
+        return {"orders": rows, "pagination": pagination, **found}
+
+    def list_orders(self, query: str = "") -> list[dict[str, Any]]:
+        """Every order matching the search, newest first."""
+        return self.order_page({"q": [query]}, every=True)["orders"]
+
+    def _gst_missing(self, order: dict[str, Any], book: Any) -> bool:
+        """A product on the order has no GST set: the same answer as the warning on the order card."""
+        try:
+            summary = self.order_profit.order_gst_summary(order, book=book)
+        except Exception:
+            return False
+        return any(str(reason).split(":")[0] == "classification_missing" for reason in summary.get("reasons") or [])
 
     def refund_external_payment_and_cancel(self, admin_id: str, order_id: str, payload: Any) -> dict[str, Any]:
         """Cancel an order that was paid outside the website, after the money has been sent back by hand.
@@ -2599,8 +2631,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"success": True, **self.application.manual_order_accounts(unquote(account_match.group(1)))})
                 return
             if path == "/api/admin/orders":
-                self._admin(); query = self._query().get("q", [""])[0]
-                self._json(200, {"success": True, "orders": self.application.list_orders(query)}); return
+                self._admin()
+                self._json(200, {"success": True, **self.application.order_page(self._query())}); return
             if path == "/api/admin/external-payments":
                 self._admin(); month = self._query().get("month", [""])[0]
                 self._json(200, {"success": True, "report": self.application.external_payment_report(month)}); return
