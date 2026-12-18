@@ -178,6 +178,18 @@ function orderHistoryMarkup(order){
   const moved=changes.some(entry=>entry.from);
   return `<details class="order-history"><summary>History${moved?' · previous address':''}</summary><ul>${rows.map(row=>`<li>${escapeText(row)}</li>`).join('')}</ul></details>`;
 }
+// One-tap filters. Each count is for all customer orders, so it matches the list the chip opens.
+const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing']];
+const ORDER_DATE_RANGES=[['all','All dates'],['today','Today'],['yesterday','Yesterday'],['last7','Last 7 days'],['month','This month'],['custom','Custom']];
+function orderChipsMarkup(counts,active){
+  const chips=ORDER_QUICK_FILTERS.map(([key,label])=>`<button type="button" class="order-chip" data-action="order-quick" data-quick="${key}" aria-pressed="${active===key}">${escapeText(label)} <strong>${escapeText(counts?.[key]??0)}</strong></button>`);
+  return `<div class="order-chips" role="group" aria-label="Quick filters">${chips.join('')}</div>`;
+}
+function orderDateMarkup(filters){
+  const options=ORDER_DATE_RANGES.map(([value,label])=>`<option value="${value}"${filters.range===value?' selected':''}>${label}</option>`).join('');
+  const custom=filters.range==='custom'?`<label>From<input type="date" data-order-filter="from" value="${escapeText(filters.from)}"></label><label>To<input type="date" data-order-filter="to" value="${escapeText(filters.to)}"></label>`:'';
+  return `<label>Date<select data-order-filter="range">${options}</select></label>${custom}`;
+}
 // ADMIN-DISPLAY-HELPERS-END
 
 // Private-admin click-to-chat only. No automatic messaging or third-party SDK.
@@ -1378,6 +1390,7 @@ byId('content').addEventListener('click', async event => {
     }
     if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
     if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};orderPage=1;byId('search').value='';await reloadOrders();return;}
+    if(action==='order-quick'){await openOrderShortcut({quick:orderFilters.quick===button.dataset.quick?'':button.dataset.quick});return;}
     if(action==='order-page'){orderPage=Number(button.dataset.page)||1;await reloadOrders();byId('content').scrollIntoView();return;}
     if(action==='order-select-matching'){await selectAllMatchingOrders();return;}
     if(action==='order-clear-selection'){clearOrderSelection();return;}
@@ -1604,6 +1617,13 @@ async function reloadOrders(){
   const data=await api(`/api/admin/orders?${orderQuery()}`);
   if(ticket===orderRequest&&activeTab==='orders')showOrders(data);
 }
+// A shortcut replaces the other filters and the search, so what it lists is what it counted.
+async function openOrderShortcut(change){
+  orderFilters={...DEFAULT_ORDER_FILTERS,...change};
+  orderPage=1;
+  byId('search').value='';
+  await reloadOrders();
+}
 function orderPagerMarkup(){
   const {page,totalPages}=orderMeta.pagination;
   if(totalPages<=1)return '';
@@ -1715,7 +1735,7 @@ function renderOrdersView(){
   const filtered=currentOrders;
   const {page,pageSize,total}=orderMeta.pagination;
   const first=total?(page-1)*pageSize+1:0,last=total?first+filtered.length-1:0;
-  const filters=`<section class="order-filters" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderMeta.facets.statuses||[],orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(orderMeta.facets.paymentStatuses||[],orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label><label>Per page<select data-order-page-size>${ORDER_PAGE_SIZES.map(size=>`<option value="${size}"${size===orderPageSize?' selected':''}>${size}</option>`).join('')}</select></label><div class="order-filter-summary"><span>Showing <strong>${first}–${last}</strong> of ${total} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
+  const filters=`${orderChipsMarkup(orderMeta.counts,orderFilters.quick)}<section class="order-filters" aria-label="Order filters"><label>Order status<select data-order-filter="status">${orderStatusOptions(orderMeta.facets.statuses||[],orderFilters.status)}</select></label><label>Payment status<select data-order-filter="payment">${filterOptions(orderMeta.facets.paymentStatuses||[],orderFilters.payment)}</select></label><label>Fulfillment<select data-order-filter="fulfillment"><option value="all"${orderFilters.fulfillment==='all'?' selected':''}>All</option><option value="required"${orderFilters.fulfillment==='required'?' selected':''}>Customer orders</option><option value="test"${orderFilters.fulfillment==='test'?' selected':''}>Payment tests</option></select></label>${orderDateMarkup(orderFilters)}<label>Per page<select data-order-page-size>${ORDER_PAGE_SIZES.map(size=>`<option value="${size}"${size===orderPageSize?' selected':''}>${size}</option>`).join('')}</select></label><div class="order-filter-summary"><span>Showing <strong>${first}–${last}</strong> of ${total} orders</span><button class="secondary" data-action="clear-order-filters">Clear filters</button></div></section>`;
   const cards=filtered.map(order=>{
     const paymentTest=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
     const tone=statusTone(order.status);
