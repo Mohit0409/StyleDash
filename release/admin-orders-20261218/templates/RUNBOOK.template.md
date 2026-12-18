@@ -10,7 +10,7 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 - **Another change is waiting to be deployed** (delivery request screens, branch `dev/delivery-requests-ux-20261218`, shop pages only). Whichever of the two goes second is refused until it is rebuilt.
 
 ## What changes (admin only)
-- Orders: 25 per page (50 or 100 if you choose), search as you type over all orders, quick filters with counts, date ranges, a strip with today's orders and COD to collect.
+- Orders: 25 per page (50 or 100 if you choose), search as you type over all orders, quick filters with counts (pinned with the search while you scroll), date ranges, a strip with today's orders and COD to collect.
 - Order cards: shorter, with a status timeline, one clear next-step button, the rest under "More".
 - A confirmation before cancelling, refunding or marking money collected.
 - Menu in groups; on a phone it opens from the button.
