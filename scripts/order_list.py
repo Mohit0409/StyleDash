@@ -11,9 +11,12 @@ from typing import Any, Callable
 
 IST = timezone(timedelta(hours=5, minutes=30))
 PAGE_SIZES = (25, 50, 100)
-QUICK_FILTERS = ("needs_tracking", "shipped", "to_confirm", "to_pack", "cod_to_collect", "gst_missing")
+QUICK_FILTERS = ("needs_tracking", "shipped", "to_confirm", "to_pack", "cod_to_collect", "gst_missing",
+                 "no_supplier_bill")
 DATE_RANGES = ("all", "today", "yesterday", "last7", "month", "custom")
 FULFILLMENT = ("all", "required", "test")
+# Same list as order_documents.OPEN_STATUSES (a test keeps them in step).
+OPEN_STATUSES = ("placed", "confirmed", "preparing", "packed", "out_for_delivery")
 
 
 def _first(params: dict[str, list[str]], name: str, default: str = "") -> str:
@@ -105,7 +108,22 @@ def cod_outstanding(order: dict[str, Any]) -> Decimal | None:
         return Decimal(0)
 
 
-def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[str, Any]], bool]) -> bool:
+def bill_state(order: dict[str, Any], billed: set[str] | None) -> str | None:
+    """"linked" or "missing" for the supplier bill badge; None when no bill is due or bills are unreadable.
+
+    "Missing" only for orders Month-end Bills accepts a bill for: delivered, or paid and still on the way.
+    """
+    if billed is None or is_payment_test(order):
+        return None
+    if str(order.get("id") or "") in billed:
+        return "linked"
+    status = order.get("status")
+    on_the_way = order.get("paymentStatus") == "paid" and status in OPEN_STATUSES
+    return "missing" if status == "delivered" or on_the_way else None
+
+
+def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[str, Any]], bool],
+                billed: set[str] | None = None) -> bool:
     if is_payment_test(order):
         return False
     status = order.get("status")
@@ -121,6 +139,8 @@ def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[st
         return cod_outstanding(order) is not None
     if name == "gst_missing":
         return gst_missing(order)
+    if name == "no_supplier_bill":
+        return bill_state(order, billed) == "missing"
     return False
 
 
@@ -144,7 +164,7 @@ def search_match(order: dict[str, Any], needle: str) -> bool:
 
 
 def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
-           gst_missing: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+           gst_missing: Callable[[dict[str, Any]], bool], billed: set[str] | None = None) -> dict[str, Any]:
     """The matching orders (newest first) plus the counts shown above the list, from one pass over all orders.
 
     The counts cover all customer orders whatever the filters, so a count equals the list its chip opens.
@@ -165,7 +185,7 @@ def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
         created = ist_date(order)
         # Worked out at most once per order: the GST answer is the expensive one.
         missing = False if test else gst_missing(order)
-        hits = {name: quick_match(order, name, lambda _order: missing) for name in QUICK_FILTERS}
+        hits = {name: quick_match(order, name, lambda _order: missing, billed) for name in QUICK_FILTERS}
         if not test:
             for name, hit in hits.items():
                 counts[name] += hit
@@ -185,6 +205,8 @@ def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
             continue
         matching.append(order)
     matching.sort(key=lambda item: str(item.get("createdAt") or ""), reverse=True)
+    if billed is None:
+        del counts["no_supplier_bill"]  # unknown, so no chip rather than a wrong number
     return {
         "matching": matching,
         "counts": counts,

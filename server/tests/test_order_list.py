@@ -13,6 +13,7 @@ for folder in (str(ROOT / "scripts"), str(ROOT)):
     if folder not in sys.path:
         sys.path.insert(0, folder)
 
+import order_documents  # noqa: E402
 import order_list  # noqa: E402
 from server.tests import test_admin as admin_fixture  # noqa: E402
 
@@ -109,6 +110,33 @@ class Rules(unittest.TestCase):
         self.assertEqual(run(orders, fulfillment="test")["ids"], ["T"])
         self.assertEqual(set(run(orders, fulfillment="required")["ids"]), {"A", "B"})
 
+    def test_supplier_bill_is_missing_only_where_month_end_accepts_one(self):
+        self.assertEqual(order_list.OPEN_STATUSES, tuple(order_documents.OPEN_STATUSES))
+        documents = order_documents.OrderDocuments(Path("unused.db"), lambda: by_id, None, None)
+        orders = [order(f"{status}-{pay}", status, pay, method="upi")
+                  for status in (*order_list.OPEN_STATUSES, "delivered", "cancelled", "payment_pending",
+                                 "payment_review_required")
+                  for pay in ("paid", "pending", "refunded")]
+        orders.append(order("TEST", "delivered", "paid", isPaymentTestOrder=True))
+        by_id = {row["id"]: row for row in orders}
+        for row in orders:
+            try:
+                documents._successful_order(row["id"])
+                accepted = True
+            except order_documents.OrderDocumentError:
+                accepted = False
+            self.assertEqual(order_list.bill_state(row, set()) == "missing", accepted, row["id"])
+        self.assertEqual(order_list.bill_state(by_id["delivered-paid"], {"delivered-paid"}), "linked")
+
+    def test_supplier_bill_filter_and_unreadable_bills(self):
+        orders = [order("DONE", "delivered", "paid"), order("LACKS", "delivered", "paid"), order("NEW")]
+        query = order_list.parse_params({"quick": ["no_supplier_bill"]})
+        found = order_list.select(orders, query, TODAY, lambda row: False, {"DONE"})
+        self.assertEqual(([row["id"] for row in found["matching"]], found["counts"]["no_supplier_bill"]), (["LACKS"], 1))
+        found = order_list.select(orders, order_list.parse_params({}), TODAY, lambda row: False, None)
+        self.assertNotIn("no_supplier_bill", found["counts"], "unknown is not zero")
+        self.assertIsNone(order_list.bill_state(orders[1], None))
+
     def test_bulk_records_carry_no_customer_details(self):
         record = order_list.bulk_record(order("A", cancellationRequest={"status": "requested", "reason": "x"},
                                               externalPayment={"reference": "UTR1"}))
@@ -157,6 +185,7 @@ class Endpoint(unittest.TestCase):
         self.assertEqual(body["summary"]["codTotal"], 300 * 649)
         self.assertIn("needsTracking", body["orders"][0])
         self.assertNotIn("supplierBills", body["orders"][0])
+        self.assertEqual((body["orders"][0]["supplierBill"], body["counts"]["no_supplier_bill"]), (None, 0))
         status, body = self.get("?page=12&pageSize=25")
         self.assertEqual(body["orders"][-1]["id"], "SD-0000", "the oldest order, past the old 250 limit")
         status, body = self.get("?idsOnly=1")

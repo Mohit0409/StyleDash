@@ -690,7 +690,8 @@ class AdminApplication:
             orders = list(self.payments.store.state["orders"].values())
         book = self._gst_book()
         today = datetime.now(order_list.IST).date()
-        found = order_list.select(orders, query, today, lambda order: self._gst_missing(order, book))
+        billed = self._billed_order_ids()
+        found = order_list.select(orders, query, today, lambda order: self._gst_missing(order, book), billed)
         matching = found.pop("matching")
         if (params.get("idsOnly") or [""])[0] == "1":
             return {"records": [order_list.bulk_record(order) for order in matching]}
@@ -704,12 +705,20 @@ class AdminApplication:
         for order in selected:
             row = self._order_for_admin(dict(order), book, changes.get(str(order.get("id") or ""), []))
             row["needsTracking"] = order_list.needs_tracking(order)
+            row["supplierBill"] = order_list.bill_state(order, billed)
             rows.append(row)
         return {"orders": rows, "pagination": pagination, **found}
 
     def list_orders(self, query: str = "") -> list[dict[str, Any]]:
         """Every order matching the search, newest first."""
         return self.order_page({"q": [query]}, every=True)["orders"]
+
+    def _billed_order_ids(self) -> set[str] | None:
+        """Orders with a seller bill uploaded in Month-end Bills and not removed. None if that cannot be read."""
+        try:
+            return set(self.order_documents._active_bills())
+        except Exception:
+            return None  # the Orders list must still open
 
     def _gst_missing(self, order: dict[str, Any], book: Any) -> bool:
         """A product on the order has no GST set: the same answer as the warning on the order card."""
