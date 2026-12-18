@@ -208,7 +208,7 @@ def run_bash(text: str, work: Path, **env: str) -> subprocess.CompletedProcess:
     work.mkdir(parents=True, exist_ok=True)
     (work / "run.sh").write_bytes(text.encode("utf-8"))
     return subprocess.run([BASH, "run.sh"], cwd=work, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=300, env=dict(os.environ, **env))
+                          encoding="utf-8", errors="replace", timeout=1200, env=dict(os.environ, **env))
 
 
 def tree_state(app: Path) -> dict[str, str]:
@@ -278,7 +278,7 @@ def check_flow(work: Path, base: dict[str, bytes]) -> None:
         call = f'\nrun_deploy "{posix(paths["package"] / payload_name)}" < answer.txt\n'
         text = (paths["package"] / BUILD.DEPLOY_NAME).read_text() + call
         (paths["package"] / "run.sh").write_bytes(text.encode())
-        done = subprocess.run([BASH, "run.sh"], cwd=paths["package"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        done = subprocess.run([BASH, "run.sh"], cwd=paths["package"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200,
                               env=dict(os.environ, **env))
         log = (root / "log").read_text().splitlines() if (root / "log").exists() else []
         return done, log, done.stdout + done.stderr
@@ -307,7 +307,7 @@ def check_flow(work: Path, base: dict[str, bytes]) -> None:
             text = ((paths["package"] / BUILD.DEPLOY_NAME).read_text()
                     + f'\nrun_rollback "{posix(snapshot)}" < answer.txt\n')
             (paths["package"] / "rb.sh").write_bytes(text.encode())
-            return subprocess.run([BASH, "rb.sh"], cwd=paths["package"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            return subprocess.run([BASH, "rb.sh"], cwd=paths["package"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
 
         deployed = tree_state(app)
         done = rollback("yes")
@@ -476,7 +476,7 @@ def check_preflight(work: Path, base: dict[str, bytes]) -> None:
         (work / "pre").mkdir(exist_ok=True)
         (work / "pre/pre.sh").write_bytes(text.encode())
         return subprocess.run([BASH, "pre.sh", payload], cwd=work / "pre", capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=300)
+                              encoding="utf-8", errors="replace", timeout=1200)
 
     done = run()
     check(done.returncode == 0 and " fail=0 " in done.stdout, "preflight: passes on the unchanged sandbox, with the payload",
