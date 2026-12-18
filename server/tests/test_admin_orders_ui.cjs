@@ -150,6 +150,17 @@ test('each confirmation states the order, customer, exact amount and route', () 
   assert.match(lines('cancel', { codAdvancePaid: true, codAdvanceAmount: 50 }), /Rs 50 COD booking amount is not returned/);
 });
 
+test('bulk cancel names the orders whose paid booking amount is kept', () => {
+  const records = new Map([
+    ['A', { paymentMethod: 'cod', codAdvancePaid: true, paymentStatus: 'pending' }],
+    ['B', { paymentMethod: 'cod', codAdvancePaid: false, paymentStatus: 'pending' }],
+    ['C', { paymentMethod: 'upi', paymentStatus: 'paid' }],
+    ['D', { paymentMethod: 'cod', codAdvancePaid: true, paymentStatus: 'refunded' }]]);
+  assert.deepEqual([...context.keptBookingLines(['A', 'B', 'C', 'D'], records)],
+    ['The paid COD booking amount is not returned on 1 of these: A']);
+  assert.equal(context.keptBookingLines(['B', 'C'], records).length, 0);
+});
+
 test('quick chips show each count and mark the active one', () => {
   const html = context.orderChipsMarkup({ needs_tracking: 3, gst_missing: 0 }, 'needs_tracking');
   assert.match(html, /data-quick="needs_tracking" aria-pressed="true">Needs tracking ID <strong>3</);

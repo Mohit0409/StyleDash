@@ -274,6 +274,11 @@ function bulkSkipReason(order,target){
   if(order.cancellationRequest?.status==='requested')return 'the customer asked to cancel';
   return `cannot go from ${words(order.status)} to ${words(target)}`;
 }
+// Cancelling keeps a COD booking amount that was already paid; name the orders it applies to.
+function keptBookingLines(ids,records){
+  const kept=ids.filter(id=>{const order=records.get(id);return order?.paymentMethod==='cod'&&order.codAdvancePaid===true&&order.paymentStatus!=='refunded';});
+  return kept.length?[`The paid COD booking amount is not returned on ${kept.length} of these: ${kept.join(', ')}`]:[];
+}
 function planBulkOrders(ids,records,target){
   const eligible=[],skipped=[];
   for(const id of ids){const reason=bulkSkipReason(records.get(id),target);if(reason)skipped.push({id,reason});else eligible.push(id);}
@@ -1284,7 +1289,7 @@ async function bulkOrderTransition(ids,target){
   const lines=[...eligible,...skippedLines];
   let reason=null;
   if(target==='cancelled'){
-    reason=await cancellationReasonFor(['Nothing is refunded by this action.',...lines],`Cancel ${many(eligible.length)}?`,`Cancel ${many(eligible.length)}`);
+    reason=await cancellationReasonFor(['Nothing is refunded by this action.',...keptBookingLines(eligible,records),...lines],`Cancel ${many(eligible.length)}?`,`Cancel ${many(eligible.length)}`);
     if(!reason)return false;
   }else if(!await formDialog(`Mark ${many(eligible.length)} as ${label}?`,[noteField(lines)],'Confirm'))return false;
   let succeeded=0;const failures=[];
