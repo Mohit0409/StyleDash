@@ -199,6 +199,30 @@ function orderSummaryMarkup(meta,filters){
   const quick=(label,key,value=counts[key]??0)=>tile(label,value,`data-action="order-quick" data-quick="${key}"`,filters.quick===key);
   return `<div class="order-summary" role="group" aria-label="Order summary">${tile("Today's orders",summary.today??0,'data-action="order-today"',filters.range==='today')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
 }
+// What a destructive action does with the money, repeated in its confirmation. Display only.
+function rupeesText(value){
+  const amount=Number(value||0);
+  return Number.isFinite(amount)?(Number.isInteger(amount)?String(amount):amount.toFixed(2)):String(value);
+}
+function moneySummaryLines(order,kind){
+  const lines=[`Order: ${order.id}`,`Customer: ${order.address?.name||'-'}`];
+  if(kind==='razorpay'){
+    const advance=order.paymentMethod==='cod'&&order.codAdvancePaid===true;
+    lines.push(`Refund amount: Rs ${rupeesText(advance?order.codAdvanceAmount:order.grandTotal)}`,'This refund goes through Razorpay, not Cashfree.');
+  }else if(kind==='cashfree'){
+    lines.push(`Refund amount: Rs ${rupeesText(order.grandTotal)}`,'This refund goes through Cashfree.');
+  }else if(kind==='external'){
+    lines.push(`Refund amount: Rs ${rupeesText(Number(order.externalPayment?.amountPaise||0)/100)}`,'Not through Cashfree: you return this money yourself.');
+  }else if(kind==='replace'){
+    lines.push(`Refund amount: Rs 0. The Rs ${rupeesText(order.grandTotal)} already paid moves to the new order.`,'Nothing is sent through Cashfree.');
+  }else{
+    lines.push('Refund amount: Rs 0. Cancelling sends no money back.','Nothing goes through Cashfree.');
+    if(order.paymentStatus==='refunded')lines.push('This payment is already recorded as refunded.');
+    else if(order.paymentMethod==='cod'&&order.codAdvancePaid===true)lines.push(`The Rs ${rupeesText(order.codAdvanceAmount)} COD booking amount is not returned.`);
+  }
+  return lines;
+}
+const noteField=lines=>({type:'note',lines});
 // ADMIN-DISPLAY-HELPERS-END
 
 // Private-admin click-to-chat only. No automatic messaging or third-party SDK.
@@ -337,6 +361,11 @@ function formDialog(title, fields, submitLabel='Continue') {
     let colourVariantsGetter=null;
     const controlsByName=new Map();
     for(const field of fields){
+      if(field.type==='note'){
+        const note=document.createElement('div');note.className='dialog-note';
+        for(const line of field.lines){const text=document.createElement('p');text.textContent=line;note.appendChild(text);}
+        fieldsRoot.appendChild(note);continue;
+      }
       if(field.type==='colourVariants'){
         const section=document.createElement('section');section.className='variant-editor';
         const heading=document.createElement('h3');heading.textContent=field.label;section.appendChild(heading);
@@ -748,9 +777,9 @@ async function feeCollectionMethodFor(title){
   const values=await formDialog(title,[{name:'collectionMethod',label:'Rs 50 was actually collected via',type:'select',required:true,options:[{value:'cash',label:'Cash'},{value:'upi_at_delivery',label:'UPI at delivery'}]}],'Mark Fee Paid');
   return values?.collectionMethod||null;
 }
-async function cancellationReasonFor(){
+async function cancellationReasonFor(summary=[]){
   const options=['Product unavailable','Size/color unavailable','Store unable to fulfil','Customer requested cancellation','Duplicate order','Delivery not serviceable','Other'].map(value=>({value,label:value}));
-  const values=await formDialog('Cancel order',[{name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},{name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:500}],'Cancel Order');
+  const values=await formDialog('Cancel order',[...(summary.length?[noteField(summary)]:[]),{name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},{name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:500}],'Cancel Order');
   if(!values)return null;
   const type=String(values.reasonType||'').trim(),details=String(values.details||'').trim();
   if(type==='Other'&&!details)throw new Error('Enter the cancellation reason in Additional details.');
@@ -763,6 +792,7 @@ async function refundCancellationReasonFor(order){
   const paymentMethod=codAdvance?'COD booking':String(order?.paymentMethod||'online').toUpperCase();
   const amountText=Number.isFinite(amount)?amount.toFixed(0):String(codAdvance?order?.codAdvanceAmount:order?.grandTotal||'');
   const values=await formDialog(`Refund ₹${amountText} and cancel order`,[
+    noteField(moneySummaryLines(order,'razorpay')),
     {name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},
     {name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:500},
     {name:'refundConfirmation',label:`Confirm full refund of ₹${amountText} to the original ${paymentMethod} payment`,type:'select',required:true,value:'',options:[
@@ -816,6 +846,7 @@ async function recordExternalRefund(order){
   const today=`${dateParts.year}-${dateParts.month}-${dateParts.day}`;
   const options=['Product unavailable','Size/color unavailable','Store unable to fulfil','Customer requested cancellation','Duplicate order','Delivery not serviceable','Other'].map(value=>({value,label:value}));
   const values=await formDialog(`Refund ₹${amount} and cancel order`,[
+    noteField(moneySummaryLines(order,'external')),
     {name:'reasonType',label:'Cancellation reason (the customer will see this)',type:'select',required:true,options,value:order.cancellationRequest?.status==='requested'?'Customer requested cancellation':options[0].value},
     {name:'details',label:'Additional details (required for Other)',type:'textarea',maxLength:450},
     {name:'method',label:'How did you return the money?',type:'select',required:true,value:order.externalPayment.method,options:[{value:'upi',label:'UPI'},{value:'bank_transfer',label:'Bank transfer'},{value:'cash',label:'Cash'}]},
@@ -932,6 +963,7 @@ async function cashfreeRefundAction(action,button){
     return true;
   }
   const values=await formDialog('Refund order '+order.id+' through Cashfree',[
+    noteField(moneySummaryLines(order,'cashfree')),
     {name:'reason',label:'Cancellation reason (the customer will see this)',required:true,minLength:3,maxLength:500,help:'This sends the full amount of Rs '+order.grandTotal+' back to the customer through Cashfree. The order is cancelled and its stock released only after Cashfree confirms the refund.'},
     {name:'confirmation',label:'Type REFUND to confirm',required:true},
   ],'Refund via Cashfree');
@@ -1001,6 +1033,7 @@ async function cancelAndReplaceOrder(orderId){
     {value:'local',label:'Local delivery (stop if the PIN is not a local one)'},{value:'courier',label:'Courier: the new address is outside the local area'}],
     help:'Courier is possible only for a single product line that allows delivery outside Neemuch. Totals and delivery charge stay the same.'});
   const values=await formDialog(`No refund will be issued: replace ${order.id}`,[
+    noteField(moneySummaryLines(order,'replace')),
     ...extra,
     ...addressDialogFields(order.address),
     {name:'reason',label:'Reason (the customer will see this)',required:true,minLength:3,maxLength:500,fullWidth:true},
@@ -1476,7 +1509,7 @@ byId('content').addEventListener('click', async event => {
       });
       status('Tracking ID saved. The customer now sees it on Track Order with a Track on DTDC link.');
     }
-    if(action==='order-status') { const nextStatus=button.dataset.value; let reason=null; if(nextStatus==='cancelled'){reason=await cancellationReasonFor();if(!reason)return;} await api(`/api/admin/orders/${encodeURIComponent(button.dataset.id)}/status`,{method:'PATCH',body:JSON.stringify({status:nextStatus,reason})}); status(nextStatus==='cancelled'?'Order cancelled and the reason is visible to the customer.':'Order status updated.'); }
+    if(action==='order-status') { const nextStatus=button.dataset.value; let reason=null; if(nextStatus==='cancelled'){const order=currentOrders.find(item=>item.id===button.dataset.id);if(!order)throw new Error('Order details are no longer available. Refresh and try again.');reason=await cancellationReasonFor(moneySummaryLines(order,'cancel'));if(!reason)return;} await api(`/api/admin/orders/${encodeURIComponent(button.dataset.id)}/status`,{method:'PATCH',body:JSON.stringify({status:nextStatus,reason})}); status(nextStatus==='cancelled'?'Order cancelled and the reason is visible to the customer.':'Order status updated.'); }
     if(action==='vendor') { const nextStatus=button.dataset.value; let reason=null; if(['REJECTED','SUSPENDED'].includes(nextStatus)){reason=await reasonFor(`Enter the ${nextStatus.toLowerCase()} reason`);if(!reason)return;} await api(`/api/admin/vendors/${encodeURIComponent(button.dataset.id)}`,{method:'PATCH',body:JSON.stringify({status:nextStatus,reason})}); status('Shop application status updated.'); }
     if(action==='remove-shop-product'){
       const values=await formDialog('Archive '+(button.dataset.name||'this product'),[
@@ -1820,7 +1853,20 @@ function renderOrdersView(){
   syncBulkSelectionUi('orders');
   byId('content').querySelector('h2').insertAdjacentHTML('afterend',orderSummaryMarkup(orderMeta,orderFilters));
   if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
+  byId('content').querySelectorAll('.order-card').forEach(groupDestructiveActions);
   if(orderView==='list')byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(order)addOrderRow(card,order);});
+}
+// Cancel and refund buttons sit behind "More", away from the everyday steps.
+const DESTRUCTIVE_ACTIONS='[data-action="refund-cancel"],[data-action="external-refund-cancel"],[data-action="cashfree-refund"],[data-action="cancel-replace-order"],[data-action="order-status"][data-value="cancelled"]';
+function groupDestructiveActions(card){
+  const bar=card.querySelector(':scope > .actions');
+  const risky=bar?[...bar.querySelectorAll(':scope > button')].filter(button=>button.matches(DESTRUCTIVE_ACTIONS)):[];
+  if(!risky.length)return;
+  const menu=document.createElement('details');
+  menu.className='more-actions';
+  menu.innerHTML='<summary>More ▾</summary><div></div>';
+  menu.querySelector('div').append(...risky);
+  bar.appendChild(menu);
 }
 // The step most likely to be wanted next, copied from the card so it does exactly what the card's button does.
 function primaryOrderButton(card,order){

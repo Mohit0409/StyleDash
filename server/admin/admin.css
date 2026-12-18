@@ -90,6 +90,12 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .order-tile span{font-size:11px;font-weight:800;color:#687064}
 .order-tile[aria-pressed=true]{border-color:#151515;box-shadow:inset 0 0 0 2px #151515}
 @media(max-width:900px){.order-summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.more-actions{margin-left:auto;text-align:right}
+.more-actions>summary{display:inline-block;list-style:none;cursor:pointer;padding:8px 14px;border:1px solid #cfd2ca;border-radius:10px;background:#fff;color:#151515;font-size:12px;font-weight:800}
+.more-actions>summary::-webkit-details-marker{display:none}
+.more-actions>div{display:flex;flex-direction:column;gap:12px;margin-top:8px;padding:12px;border:1px solid #f3a4a4;border-radius:12px}
+.dialog-note{grid-column:1/-1;padding:12px;border:1px solid #d8a000;border-radius:12px;background:#fff7d6;color:#4d3600}
+.dialog-note p{margin:0 0 4px;overflow-wrap:anywhere}
 .order-view{display:flex;gap:0;align-self:flex-end}
 .order-view button{padding:9px 14px;border:1px solid #cfd2ca;background:#fff;color:#151515;font-size:12px;border-radius:0}
 .order-view button:first-child{border-radius:10px 0 0 10px}
