@@ -34,8 +34,8 @@ Only the Delivery Requests page (`/delivery-requests`) looks different: new card
 | Database, orders, payments, customers, products, public program, credentials, backup setup | Not touched. A fresh backup is taken first |
 
 ## Before you start
-0. **On 18 December the 10:30 IST backup failed**, and the 4 TB USB backup drive was attached but not mounted after disconnecting. Get one successful backup before anything else, or the deploy stops at its backup step.
-1. `ssh vibe4you-prod "systemctl show vibe4you-backup.service -p Result -p ActiveState --value"` prints `success` and `inactive`. The deploy stops if the backup fails, so the USB backup drive must be detected and your Windows PC (second backup copy) on, awake and connected.
+0. **The deploy takes its own backup and stops if it fails.** It needs the 4 TB drive mounted and your Windows PC (192.168.1.3) on and awake. On 18 December the 10:30 IST backup failed because the PC could not be reached. The drive also keeps disconnecting; after a drop it stays unmounted until you mount it or restart the server.
+1. `ssh vibe4you-prod "mountpoint /mnt/vibe4you-external-backup; systemctl show vibe4you-backup.service -p ActiveState --value"` prints `... is a mountpoint` and `inactive`.
 2. Quiet time, nothing else being deployed. Close admin tabs that have unsaved typing.
 
 ## Deploy (about 15 to 25 minutes, mostly the fresh backup)
