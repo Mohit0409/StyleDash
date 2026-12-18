@@ -319,7 +319,10 @@ byId('content').addEventListener('change', event => {
   const externalMonth=event.target.closest('[data-external-payment-month]');
   if(externalMonth){externalPaymentMonth=externalMonth.value;loadTab('orders');return;}
   const orderControl=event.target.closest('[data-order-filter]');
-  if(orderControl){orderFilters[orderControl.dataset.orderFilter]=orderControl.value;orderPage=1;reloadOrders().catch(cause=>error(cause.message));return;}
+  if(orderControl){
+    // Typing a year gives 0002, 0020, ... first; redrawing then would take the cursor away mid-number.
+    if(orderControl.type==='date'&&orderControl.value&&orderControl.value<'2000')return;
+    orderFilters[orderControl.dataset.orderFilter]=orderControl.value;orderPage=1;reloadOrders().catch(cause=>error(cause.message));return;}
   const orderSizeControl=event.target.closest('[data-order-page-size]');
   if(orderSizeControl){orderPageSize=Number(orderSizeControl.value);orderPage=1;reloadOrders().catch(cause=>error(cause.message));return;}
   const shopControl=event.target.closest('[data-shop-product-filter]');
