@@ -76,6 +76,12 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
   .gst-badge{background:#222a31}.gst-set{background:#14291a}.gst-scheduled{background:#2e2705}.gst-missing{background:#33191a}
   .gst-banner{background:#33260f;border-color:#8a5a14}.gst-needs-verification{color:#ff8a80}
 }
+.link-button{border:0;background:none;padding:2px 0;color:inherit;font:inherit;font-weight:800;text-decoration:underline;cursor:pointer}
+.order-history{margin-top:12px;font-size:12px}
+.order-history summary{cursor:pointer;font-weight:800}
+.order-history ul{margin:8px 0 0;padding-left:18px}
+.order-history li{margin-bottom:6px;overflow-wrap:anywhere}
+.order-highlight{outline:3px solid #146c36;outline-offset:3px}
 .call-link{display:inline-block;margin-left:6px;padding:5px 12px;border:1px solid currentColor;border-radius:9px;color:inherit;font-size:12px;font-weight:800;text-decoration:none}
 .when summary{cursor:pointer;list-style:none;text-decoration:underline dotted;text-underline-offset:3px}
 .when summary::-webkit-details-marker{display:none}

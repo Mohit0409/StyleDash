@@ -119,6 +119,58 @@ function phoneMarkup(value,prefix=''){
   const link=dial?` <a class="call-link" href="tel:${escapeText(dial)}" aria-label="Call ${escapeText(text)}">Call</a>`:'';
   return `<span>${escapeText(prefix)}${escapeText(text||'-')}${link}</span>`;
 }
+// Cancelled and replaced orders: the reason is shown once; earlier details sit in a History section.
+function cancellationReasonText(order){
+  const reason=String(order.cancellationReason||'');
+  const prefix=order.replacedBy?`Replaced by ${order.replacedBy}. `:'';
+  return prefix&&reason.startsWith(prefix)?reason.slice(prefix.length):reason;
+}
+function orderLinkMarkup(id){return `<button type="button" class="link-button" data-action="show-order" data-id="${escapeText(id)}">${escapeText(id)}</button>`;}
+// A closed request on a cancelled order is history; an open one always stays on the card with its buttons.
+function requestOnCardFace(order){return order.status!=='cancelled'||order.cancellationRequest?.status==='requested';}
+function cancellationSummaryMarkup(order,feeReminder=''){
+  const reason=cancellationReasonText(order);
+  const replaced=order.replacedBy?`<span>Replaced by ${orderLinkMarkup(order.replacedBy)}${order.paymentStatus==='transferred'?' · payment moved, no refund issued':''}</span>`:'';
+  const moved=order.paymentTransferredFrom?`<p class="muted">Replacement for ${orderLinkMarkup(order.paymentTransferredFrom)} · payment moved from that order</p>`:'';
+  if(!reason&&!replaced&&!feeReminder)return moved;
+  return `<div class="order-cancellation"><strong>${reason?'Cancellation reason':'Cancellation'}</strong>${reason?`<span>${escapeText(reason)}</span>`:''}${replaced}${feeReminder}</div>${moved}`;
+}
+function previousAddressText(from){
+  return [from.name,from.phone,titleCaseAddress(from.street),titleCaseAddress(from.city),titleCaseAddress(from.state),from.pincode].filter(Boolean).join(', ');
+}
+function historyEntryText(entry){
+  const by=entry.byName||'administrator';
+  const reason=entry.reason||'-';
+  const closed=entry.closedCancellationRequest||entry.withdrawnCancellationRequest;
+  const lines={
+    address_changed:`Address changed by ${by}: ${reason}`,
+    replaced:`Replaced by ${entry.replacedBy} (${by}): ${reason}`,
+    replacement_of:`Created as the replacement for ${entry.paymentTransferredFrom} (${by}): ${reason}`,
+    cancellation_request_closed:`Cancellation request ${closed?.status==='rejected'?'rejected':'withdrawn'} by ${by}`,
+  };
+  const parts=[lines[entry.type]||`Changed by ${by}: ${reason}`];
+  if(closed){
+    if(entry.type!=='cancellation_request_closed')parts.push('The open cancellation request was closed');
+    const why=KEEP_ORDER_REASONS[closed.resolutionReason];
+    if(why)parts.push(why);
+    if(closed.resolutionNote)parts.push(`Note: ${closed.resolutionNote}`);
+    if(Number(closed.feeDue||0)>0&&closed.feePaid===true)parts.push(`Rs ${closed.feeDue} cancellation fee was collected`);
+  }
+  if(entry.from)parts.push(`Previous address: ${previousAddressText(entry.from)}`);
+  return `${istDateTime(entry.at)} · ${parts.join(' · ')}`;
+}
+function orderHistoryMarkup(order){
+  const changes=Array.isArray(order.changeHistory)?order.changeHistory:[];
+  const rows=changes.map(historyEntryText);
+  const request=order.cancellationRequest;
+  if(request&&!requestOnCardFace(order)){
+    const fee=Number(request.feeDue||0);
+    rows.push(`${request.requestedAt?istDateTime(request.requestedAt)+' · ':''}Customer asked to cancel · Status: ${request.status||'-'} · Fee: Rs ${fee}${fee>0?` (${request.feePaid===true?'paid':'due'})`:''}`);
+  }
+  if(!rows.length)return '';
+  const moved=changes.some(entry=>entry.from);
+  return `<details class="order-history"><summary>History${moved?' · previous address':''}</summary><ul>${rows.map(row=>`<li>${escapeText(row)}</li>`).join('')}</ul></details>`;
+}
 // ADMIN-DISPLAY-HELPERS-END
 
 // Private-admin click-to-chat only. No automatic messaging or third-party SDK.
@@ -1315,7 +1367,8 @@ byId('content').addEventListener('click', async event => {
       return;
     }
     if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
-    if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};renderOrdersView();return;}
+    if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};if(!byId('search').value){renderOrdersView();return;}byId('search').value='';}
+    if(action==='show-order'){await showOrder(button.dataset.id);return;}
     if(action==='create-owner') await createOwnerAccount();
     if(action==='save-delivery-zone-draft') await saveDeliveryZoneDraft();
     if(action==='activate-delivery-zone') await activateDeliveryZone();
@@ -1520,6 +1573,18 @@ function matchesAdminSearch(item,fields){const q=adminSearch();return !q||fields
 function adminFilterBar(label,controls,shown,total){return `<section class="order-filters" aria-label="${escapeText(label)}">${controls.join('')}<div class="order-filter-summary"><span><strong>${shown}</strong> of ${total}</span></div></section>`;}
 function adminSelect(label,key,values,selected){return `<label>${escapeText(label)}<select data-admin-filter="${escapeText(key)}">${filterOptions(values,selected)}</select></label>`;}
 function renderOrders(orders){currentOrders=Array.isArray(orders)?orders:[];renderOrdersView();}
+// Scroll to an order named on another card, loading it through search when it is not on the page.
+async function showOrder(id){
+  const find=()=>[...byId('content').querySelectorAll('.order-card')].find(card=>card.querySelector('h3')?.textContent===id);
+  const everything={status:'all',payment:'all',fulfillment:'all'};
+  if(!find()&&currentOrders.some(order=>order.id===id)){orderFilters={...everything};renderOrdersView();}
+  if(!find()){orderFilters={...everything};byId('search').value=id;await loadTab('orders');}
+  const card=find();
+  if(!card)throw new Error(`Order ${id} was not found.`);
+  card.scrollIntoView({behavior:'smooth',block:'start'});
+  card.classList.add('order-highlight');
+  setTimeout(()=>card.classList.remove('order-highlight'),2500);
+}
 function orderItemMarkup(item){
   const store=item.storeName||item.storeId||'Vibe4You';
   const product=item.productName||item.name||item.productId||'Product';
@@ -1599,7 +1664,7 @@ function renderOrdersView(){
     const paymentTest=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
     const tone=statusTone(order.status);
     const address=order.address||{};
-    const cancellation=order.cancellationReason?`<div class="order-cancellation"><strong>Cancellation reason</strong><span>${escapeText(order.cancellationReason)}</span></div>`:'';
+    const cancellation=cancellationSummaryMarkup(order,order.cancellationRequest&&!requestOnCardFace(order)?collectedFeeReminder(order):'');
     const codDue=Number(order.codAmountDue||order.grandTotal||0);
     const collectButton=!paymentTest&&order.paymentMethod==='cod'&&order.paymentStatus==='pending'&&order.status!=='cancelled'?`<button class="success" data-action="mark-cod-paid" data-id="${escapeText(order.id)}">Collect Rs ${escapeText(codDue)} COD Balance</button>`:'';
     const lateFeeButton=!paymentTest&&Number(order.tryAtHomeLateFeeDue||0)>0&&order.tryAtHomeLateFeePaid!==true?`<button class="success" data-action="mark-try-home-late-fee-paid" data-id="${escapeText(order.id)}">Collect Rs ${escapeText(order.tryAtHomeLateFeeDue)} Late Fee</button>`:'';
@@ -1628,16 +1693,7 @@ function renderOrdersView(){
       const button=document.createElement('button');button.className='secondary';button.dataset.action='edit-order-address';button.dataset.id=order.id;button.textContent='Edit Address';
       card.querySelector(':scope > .actions')?.appendChild(button);
     }
-    const changes=Array.isArray(order.changeHistory)?order.changeHistory:[];
-    const lastChange=[...changes].reverse().find(change=>change.from);
-    if(order.replacedBy||order.paymentTransferredFrom||lastChange){
-      const parts=[];
-      if(order.replacedBy)parts.push(`Replaced by ${order.replacedBy}; payment moved, no refund issued.`);
-      if(order.paymentTransferredFrom)parts.push(`Replacement for ${order.paymentTransferredFrom}; payment moved from that order.`);
-      if(lastChange?.from)parts.push(`Previous address: ${[lastChange.from.name,lastChange.from.phone,lastChange.from.street,lastChange.from.city,lastChange.from.state,lastChange.from.pincode].filter(Boolean).join(', ')} (changed by ${lastChange.byName||'administrator'}: ${lastChange.reason||'-'})`);
-      const note=document.createElement('p');note.className='muted';note.textContent=parts.join(' ');
-      card.appendChild(note);
-    }
+    card.insertAdjacentHTML('beforeend',orderHistoryMarkup(order));
     if(order.paymentMethod==='cashfree'){
       const refund=order.refundRequest&&order.refundRequest.provider==='cashfree'?order.refundRequest:null;
       const info=document.createElement('p');info.className='muted';
@@ -1667,7 +1723,7 @@ function renderOrdersView(){
       }
     }
   });
-  byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(!order)return;const marker=card.querySelector('.actions')||card.lastElementChild;marker?.insertAdjacentHTML('beforebegin',cancellationRequestMarkup(order)+refundRequestMarkup(order)+exchangeRequestsMarkup(order));});
+  byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(!order)return;const marker=card.querySelector('.actions')||card.lastElementChild;marker?.insertAdjacentHTML('beforebegin',(requestOnCardFace(order)?cancellationRequestMarkup(order):'')+refundRequestMarkup(order)+exchangeRequestsMarkup(order));});
   addBulkControls('orders',ORDER_BULK_STATUSES,'.order-card');
   if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
 }

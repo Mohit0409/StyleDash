@@ -15,7 +15,8 @@ const context = {};
 // `const` values are not added to the context object, so read them with an expression.
 const phoneStart = script.indexOf('function normalizeWhatsAppPhone(');
 const phoneEnd = script.indexOf('function whatsAppContact(');
-vm.runInNewContext([escapeLine, script.slice(phoneStart, phoneEnd), script.slice(start, end)].join('\n'), context);
+const reasonsLine = script.split('\n').find(line => line.startsWith('const KEEP_ORDER_REASONS='));
+vm.runInNewContext([escapeLine, reasonsLine, script.slice(phoneStart, phoneEnd), script.slice(start, end)].join('\n'), context);
 const value = expression => vm.runInContext(expression, context);
 
 test('stored UTC times are shown in India time', () => {
@@ -69,6 +70,45 @@ test('phone numbers get a call link only when they can be dialled', () => {
   assert.match(context.phoneMarkup('01234 222333'), /href="tel:01234222333"/);
   assert.equal(context.phoneMarkup('not given'), '<span>not given</span>');
   assert.equal(context.phoneMarkup(''), '<span>-</span>');
+});
+
+const replaced = {
+  id: 'SD-OLD', status: 'cancelled', paymentStatus: 'transferred', replacedBy: 'SD-NEW',
+  cancellationReason: 'Replaced by SD-NEW. Wrong address entered',
+  changeHistory: [{ type: 'replaced', at: '2026-12-12T08:00:00+00:00', byName: 'owner', reason: 'Wrong address entered',
+    replacedBy: 'SD-NEW', from: { name: 'Asha', street: '4 old street', city: 'neemuch', pincode: '458441' } }],
+};
+
+test('a replaced order states the reason once and links to the replacement', () => {
+  const card = context.cancellationSummaryMarkup(replaced);
+  assert.equal(card.match(/Wrong address entered/g).length, 1);
+  assert.equal(card.match(/Replaced by/g).length, 1);
+  assert.match(card, /data-action="show-order" data-id="SD-NEW"/);
+  assert.match(card, /payment moved, no refund issued/);
+});
+
+test('the history keeps who changed what, when, and the earlier address', () => {
+  const html = context.orderHistoryMarkup(replaced);
+  assert.match(html, /History · previous address/);
+  assert.match(html, /12 Dec 2026, 1:30 pm · Replaced by SD-NEW \(owner\): Wrong address entered/);
+  assert.match(html, /Previous address: Asha, 4 Old Street, Neemuch, 458441/);
+  assert.equal(context.orderHistoryMarkup({ status: 'cancelled', cancellationReason: 'No stock' }), '');
+});
+
+test('an open cancellation request stays on the card; a closed one moves to history', () => {
+  const open = { status: 'confirmed', cancellationRequest: { status: 'requested', feeDue: 50 } };
+  const closed = { status: 'cancelled', cancellationReason: 'Customer changed their mind',
+    cancellationRequest: { status: 'completed', feeDue: 50, feePaid: true } };
+  assert.equal(context.requestOnCardFace(open), true);
+  assert.equal(context.requestOnCardFace(closed), false);
+  assert.equal(context.orderHistoryMarkup(open), '');
+  assert.match(context.orderHistoryMarkup(closed), /Status: completed · Fee: Rs 50 \(paid\)/);
+  assert.match(context.cancellationSummaryMarkup(closed, '<p>fee already collected</p>'), /fee already collected/);
+});
+
+test('history text is escaped', () => {
+  const html = context.orderHistoryMarkup({ changeHistory: [{ type: 'address_changed', at: '2026-12-12T08:00:00Z', reason: '<img>' }] });
+  assert.ok(!html.includes('<img>'));
 });
 
 test('order dates keep the full stored value on hover and on tap', () => {
