@@ -98,6 +98,27 @@ function orderStatusOptions(found,selected){
   const values=['all',...ORDER_STATUSES,...Array.from(new Set(found.filter(status=>status&&!ORDER_STATUSES.includes(status)))).sort()];
   return values.map(value=>`<option value="${escapeText(value)}"${value===selected?' selected':''}>${value==='all'?'All':escapeText(value.replaceAll('_',' '))}</option>`).join('');
 }
+// Title case for showing an address. The stored address is never changed.
+const ADDRESS_ACRONYMS=new Set(['II','III','IV','MG','NH','SBI','ATM','PNB','HDFC','ICICI','BSNL','LIG','MIG','HIG','EWS','CRPF']);
+function titleCaseAddress(value){
+  const text=String(value??'');
+  const shouting=!/[a-z]/.test(text);
+  return text.replace(/[A-Za-z0-9']+/g,word=>{
+    if(/[0-9]/.test(word))return word;
+    const upper=word===word.toUpperCase();
+    if(upper&&(ADDRESS_ACRONYMS.has(word)||(!shouting&&word.length<4)))return word;
+    if(!upper&&word!==word.toLowerCase())return word;
+    return word.charAt(0).toUpperCase()+word.slice(1).toLowerCase();
+  });
+}
+// The number as typed, with a tap-to-call link when it can be dialled.
+function phoneMarkup(value,prefix=''){
+  const text=String(value??'').trim();
+  const known=normalizeWhatsAppPhone(text);
+  const dial=known?'+'+known:(/^\+?[\d\s().-]{6,20}$/.test(text)?text.replace(/[^\d+]/g,''):'');
+  const link=dial?` <a class="call-link" href="tel:${escapeText(dial)}" aria-label="Call ${escapeText(text)}">Call</a>`:'';
+  return `<span>${escapeText(prefix)}${escapeText(text||'-')}${link}</span>`;
+}
 // ADMIN-DISPLAY-HELPERS-END
 
 // Private-admin click-to-chat only. No automatic messaging or third-party SDK.
@@ -1591,7 +1612,7 @@ function renderOrdersView(){
     const accountButton=order.orderSource==='manual'?`<button class="secondary" data-action="${String(order.userId||'').startsWith('manual_')?'link-manual-order':'unlink-manual-order'}" data-id="${escapeText(order.id)}">${String(order.userId||'').startsWith('manual_')?'Link to customer account':'Unlink'}</button>`:'';
     const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${accountButton}${receiptButton}${taxButtons}${trackingButton}${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
     const codAdvance=order.paymentMethod==='cod'&&Number(order.codAdvanceAmount||0)>0?`<div class="order-cancellation"><strong>COD advance</strong><span>Rs ${escapeText(order.codAdvanceAmount)} online ${order.codAdvancePaid===true?'paid':'pending'} | Rs ${escapeText(codDue)} due at delivery</span></div>`:'';
-    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong></div></div><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong><span>${escapeText(address.phone||'-')}</span>${address.alternatePhone?`<span>Alt: ${escapeText(address.alternatePhone)}</span>`:''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(address.street||'-')}</strong><span>${escapeText([address.city,address.state,address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
+    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong></div></div><div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
   }).join('');
   byId('content').innerHTML=`<h2>Recent orders</h2>${filters}<div class="grid">${cards||'<p>No orders match the selected filters.</p>'}</div>`;
   const createButton=document.createElement('button');createButton.className='success';createButton.dataset.action='create-manual-order';createButton.textContent='Create Manual Order';

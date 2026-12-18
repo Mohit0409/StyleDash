@@ -13,7 +13,9 @@ const end = script.indexOf('// ADMIN-DISPLAY-HELPERS-END');
 assert.ok(escapeLine && start >= 0 && end > start, 'the display helper block must exist');
 const context = {};
 // `const` values are not added to the context object, so read them with an expression.
-vm.runInNewContext(escapeLine + '\n' + script.slice(start, end), context);
+const phoneStart = script.indexOf('function normalizeWhatsAppPhone(');
+const phoneEnd = script.indexOf('function whatsAppContact(');
+vm.runInNewContext([escapeLine, script.slice(phoneStart, phoneEnd), script.slice(start, end)].join('\n'), context);
 const value = expression => vm.runInContext(expression, context);
 
 test('stored UTC times are shown in India time', () => {
@@ -50,6 +52,23 @@ test('the status filter offers every status the server can set, bulk statuses in
   assert.ok(html.includes('value="payment_test_completed"'), 'a status only found in the data is still offered');
   assert.match(html, /value="out_for_delivery" selected>out for delivery</);
   assert.equal(html.match(/value="placed"/g).length, 1);
+});
+
+test('addresses are shown in title case without mangling numbers or abbreviations', () => {
+  assert.equal(context.titleCaseAddress('12, mg road near bus stand'), '12, Mg Road Near Bus Stand');
+  assert.equal(context.titleCaseAddress('12, MG ROAD near SBI ATM, McD lane'), '12, MG Road Near SBI ATM, McD Lane');
+  assert.equal(context.titleCaseAddress('NEW MOTI NAGAR, MG ROAD'), 'New Moti Nagar, MG Road');
+  assert.equal(context.titleCaseAddress('1st floor, b-12, 7A block'), '1st Floor, B-12, 7A Block');
+  assert.equal(context.titleCaseAddress('MADHYA PRADESH'), 'Madhya Pradesh');
+  assert.equal(context.titleCaseAddress(undefined), '');
+});
+
+test('phone numbers get a call link only when they can be dialled', () => {
+  assert.match(context.phoneMarkup('9876543210'), /href="tel:\+919876543210"/);
+  assert.match(context.phoneMarkup('+91 91234-56780', 'Alt: '), /^<span>Alt: \+91 91234-56780 <a class="call-link" href="tel:\+919123456780"/);
+  assert.match(context.phoneMarkup('01234 222333'), /href="tel:01234222333"/);
+  assert.equal(context.phoneMarkup('not given'), '<span>not given</span>');
+  assert.equal(context.phoneMarkup(''), '<span>-</span>');
 });
 
 test('order dates keep the full stored value on hover and on tap', () => {
