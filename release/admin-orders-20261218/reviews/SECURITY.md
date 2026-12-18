@@ -107,3 +107,63 @@ CHECKED
 STILL OPEN (unchanged, not blocking): L2, L3, L4, P3, and P4 (now stated in the confirmation).
 NOT VERIFIED: as above; the new pinned bar was not checked for layout or in browsers other than Chromium.
 The "before a bulk Apply once" note under MANUAL ACTION is no longer needed for L1.
+
+---
+
+## Round 3: Delivery Requests page added to the release
+
+TASK: review the added scope only (customer page `/delivery-requests` shipped in the same package)
+ROLE: Security Agent
+BASE COMMIT: 5544360
+TESTED COMMIT: 18d84cb (admin files unchanged: still 840eb20; page source 3d8d5ce)
+
+RESULT: PASS. This replaces the hashes above; the earlier packages are superseded.
+
+HASHES (recomputed, match the files and SHA256SUMS)
+- ADMORD_PAYLOAD_20261218.zip        d438b1cf67b2deb0497cd2c15721bd1f15c092a52dc41dae006e0a1c87a12920
+- ADMORD_DEPLOY.sh                   4fba53dc4028706bbcadbdeb8588e24322d92a540f49906c02366c2d66a46c23
+- ADMORD_PREFLIGHT_READONLY.sh       66c759ec4ba993b7811b6eec8c164f666255ca4a9c8d209a854a7dad9bef8390
+
+FILES CHANGED by this review: only this report (not committed).
+
+TESTS
+- 54 page files in storefront/live equal their live manifest rows. In the payload, 53 differ from them only by the tag;
+  the 54th is the delivery page file. index.html differs only in the main script name.
+- The view script and CSS differ from storefront/view only by the tag and the footer-to-div change.
+- Payload admin files equal 840eb20. OLD, NEW, unchanged pins and file lists in both scripts match the payload and the
+  manifest; the new manifest pin d3964f13... matches a recomputation. Scripts equal the templates outside placeholders.
+- Old delivery page file and new view read side by side.
+- Two read-only public GETs of vibe4you.in: /delivery-requests equals the manifest index.html byte for byte (so the new
+  post-check on that address compares the right thing), CSP allows the new same-origin script and stylesheet, and the new
+  view file name answers 404 today.
+- Not re-run: the rehearsal (developer reports files+preflight+post 14/14, clean 10/10; other parts were still running).
+
+CHECKED, NO ISSUE FOUND
+- Injection and links: all text is rendered through React, no raw HTML. Tracking IDs must match a fixed pattern. DTDC and
+  WhatsApp addresses are URL-encoded; the WhatsApp link uses noopener noreferrer.
+- Data: the page now also reads the public store list and the signed-in customer's own orders (two existing GET calls).
+  Nothing new is sent or stored.
+- Pay, cash on delivery and cancel call the same functions. Their conditions are the same or narrower than before. While
+  one action runs, every payment and cancel button is now disabled (before: only that card's).
+- A paid request whose order waits for stock review is marked "paid" by the server, so no second pay button appears.
+- Secrets: the only key-like value in storefront/ is the public Firebase web key, already served by the live shop.
+- Deploy: new files go in before index.html switches; rollback restores index.html before removing them, and removes a
+  file only if it is byte-identical to the released one. New files take owner and mode from server/index.html.
+- The live helper scripts that could be read locally do not load the main file a second time.
+
+FINDING
+M1 (Medium, business/customer trust; not a security blocker). storefront/view/delivery-request-view.js, payment block:
+   "If money is deducted but the order doesn't confirm, it's refunded automatically." This is not true. No automatic
+   refund exists for an order held as payment_review_required (stock could not be confirmed) or for a payment that
+   arrives after cancellation: both wait for the owner to refund by hand. Scenario: a customer reads the promise, waits,
+   and no money returns until the owner acts. No money or data is at risk from the code, and the runbook tells the owner,
+   so the owner may accept it; I recommend removing or rewording the sentence before release, for example
+   "If money is deducted but the order doesn't confirm, contact us and we'll refund it."
+
+LOW / NOT VERIFIED
+- A power loss between the index.html swap and the manifest write could, if the public service also checks the manifest
+  at start, stop the shop as well as the admin at the next restart. Whether it does was not checked. The window is short.
+- "Cancel request" still has no confirmation (as before).
+- The page was not exercised in a browser by this role. The live v4y-offers-20261214.js was not found locally.
+
+NEXT ROLE: Release owner, who decides M1, once reviews/TESTER.md says PASS for the same hashes.
