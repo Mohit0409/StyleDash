@@ -143,6 +143,7 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .admin-bar{position:sticky;top:0;z-index:1050;display:flex;align-items:center;gap:8px;padding:8px 0;background:#f4f5f1}
 .admin-bar .toolbar{flex:1;margin:0;min-width:0}
 .admin-bar .toolbar[hidden]{display:none}
+.admin-main>.error,.admin-main>.status{min-height:0;margin:4px 0}
 #content,.order-card,.order-entry{scroll-margin-top:72px}
 #tabs{position:fixed;top:0;bottom:0;left:0;z-index:1101;display:block;width:min(280px,85vw);padding:14px;overflow-y:auto;background:#fff;box-shadow:0 0 40px #0004;transform:translateX(-105%);visibility:hidden;transition:transform .18s ease,visibility .18s}
 .nav-open #tabs{transform:none;visibility:visible}
@@ -153,7 +154,7 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .nav-badge{min-width:22px;padding:1px 6px;border-radius:999px;background:#ccff22;color:#111;font-size:11px;text-align:center}
 @media(min-width:1000px){
 #app-view:not([hidden]){grid-template-columns:200px minmax(0,1fr);grid-template-areas:"head head" "nav main"}
-#tabs{grid-area:nav;position:sticky;align-self:start;max-height:100vh;width:auto;margin-top:8px;padding:12px 10px;border:1px solid #dedfd9;border-radius:16px;box-shadow:none;transform:none;visibility:visible;z-index:auto;transition:none}
+#tabs{grid-area:nav;position:sticky;bottom:auto;left:auto;align-self:start;max-height:100vh;width:auto;margin-top:8px;padding:12px 10px;border:1px solid #dedfd9;border-radius:16px;box-shadow:none;transform:none;visibility:visible;z-index:auto;transition:none}
 #nav-toggle,#nav-backdrop{display:none}
 .admin-bar:has(.toolbar[hidden]){padding:4px 0}
 }
@@ -164,6 +165,7 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .order-timeline .step-current{border-top-color:#151515;color:#151515}
 .order-timeline .step-skipped{border-top-style:dashed}
 .order-timeline .step-cancelled{border-top-color:#dc2626;color:#8f1b1b}
+@media(max-width:700px){.order-timeline{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 4px}}
 /* Shipping labels, 50 x 75 mm. */
 #label-view{position:fixed;inset:0;z-index:1200;overflow:auto;background:#e4e6df}
 body.labels-open{overflow:hidden}
