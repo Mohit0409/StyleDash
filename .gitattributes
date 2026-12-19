@@ -53,3 +53,4 @@ server/admin/index.html -text
 server/admin/leaflet.css -text
 server/admin/leaflet.js -text
 scripts/order_list.py -text
+release/admin-round2-20261219/** -text
