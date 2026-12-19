@@ -91,8 +91,8 @@ def placed_date(order: dict[str, Any]) -> date | None:
     status = order.get("status")
     if status in NOT_YET_ORDERS:
         return None
-    reached = []
-    for entry in order.get("statusHistory") or []:
+    history, reached = order.get("statusHistory"), []
+    for entry in history if isinstance(history, list) else []:
         if (isinstance(entry, dict) and entry.get("status") in PLACED_OR_LATER
                 and not str(entry.get("note") or "").startswith(REPEAT_NOTES)):
             moment = _moment(entry.get("timestamp"))

@@ -156,6 +156,7 @@ class Rules(unittest.TestCase):
             order("CHECKOUT", "payment_pending", method="upi"),
             order("REVIEW", "payment_review_required", "paid", "cashfree"),
             order("TEST", isPaymentTestOrder=True),
+            order("DAMAGED", "cancelled", statusHistory=17),
         ]
         found = run(orders, quick="today_orders")
         self.assertEqual(set(found["ids"]), {"PAID-TODAY", "LATE-NIGHT", "CANCELLED-AFTER"})
