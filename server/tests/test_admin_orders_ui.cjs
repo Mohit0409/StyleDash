@@ -191,6 +191,24 @@ test('timeline uses only recorded times and marks the current step', () => {
   assert.deepEqual(cancelled.map(s => [s.key, s.time]), [['placed', at(10)], ['confirmed', at(11)], ['cancelled', at(14)]]);
 });
 
+test('a checkout shows one waiting line instead of fulfilment steps', () => {
+  const now = new Date('2026-12-19T00:00:00Z');
+  const pending = context.orderTimelineMarkup({ status: 'payment_pending', createdAt: '2026-12-18T04:52:00Z' }, now);
+  assert.match(pending, /^<p class="order-waiting">Awaiting payment · since <span[^>]*>18 Dec, 10:22 am</);
+  assert.doesNotMatch(pending, /order-timeline/);
+  const review = context.orderTimelineMarkup({ status: 'payment_review_required', createdAt: '2026-12-18T04:52:00Z',
+    statusHistory: [{ status: 'payment_pending', timestamp: '2026-12-18T04:52:00Z' },
+      { status: 'payment_review_required', timestamp: '2026-12-18T04:56:00Z' }] }, now);
+  assert.match(review, /Payment review required · since <span[^>]*>18 Dec, 10:26 am</);
+  const unknown = context.orderTimelineMarkup({ status: 'payment_review_required', createdAt: '2026-12-18T04:52:00Z' }, now);
+  assert.equal(unknown, '<p class="order-waiting">Payment review required</p>', 'no recorded review time, no "since"');
+});
+
+test('a cancelled order keeps Placed even without history', () => {
+  const steps = structuredClone(context.orderTimeline({ status: 'cancelled', cancelledAt: '2026-12-14T04:00:00Z' }));
+  assert.deepEqual(steps.map(s => [s.key, s.time]), [['placed', ''], ['cancelled', '2026-12-14T04:00:00Z']]);
+});
+
 test('labels skip orders that must not ship and print the COD balance', () => {
   const order = (extra = {}) => ({ id: 'SD-20261218-A1B2C3', status: 'packed', paymentMethod: 'cod', paymentStatus: 'pending',
     grandTotal: 649, codAmountDue: 599, address: { name: 'Asha', phone: '9876543210', street: '12 MG road', city: 'neemuch', pincode: '458441' }, ...extra });

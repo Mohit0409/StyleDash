@@ -221,7 +221,8 @@ function orderTimeline(order){
   const steps=TIMELINE_STEPS.map(([key,label],index)=>({key,label,time:times[key]||'',
     state:key===order.status?'current':times[key]?'done':index<reached?'skipped':'upcoming'}));
   if(order.status!=='cancelled')return steps;
-  return [...steps.filter(step=>step.time),{key:'cancelled',label:'Cancelled',time:times.cancelled||order.cancelledAt||'',state:'cancelled'}];
+  // A cancelled order keeps Placed and the steps its history shows it reached.
+  return [...steps.filter(step=>step.key==='placed'||step.time),{key:'cancelled',label:'Cancelled',time:times.cancelled||order.cancelledAt||'',state:'cancelled'}];
 }
 function shortIstTime(value,now=new Date()){
   const date=parseStoredTime(value);
@@ -229,7 +230,20 @@ function shortIstTime(value,now=new Date()){
   const p=istParts(date),year=p.year===istParts(now).year?'':` ${p.year}`;
   return `${p.day} ${p.month}${year}, ${p.hour}:${p.minute} ${p.dayPeriod.toLowerCase()}`;
 }
+// A checkout that is not an order yet has no fulfilment steps: one line says what it is waiting for.
+function orderWaiting(order){
+  if(order.status==='payment_pending')return {label:'Awaiting payment',since:order.createdAt||''};
+  if(order.status!=='payment_review_required')return null;
+  // Only a recorded review time is shown; when review started is never guessed.
+  const entry=(Array.isArray(order.statusHistory)?order.statusHistory:[]).find(item=>item?.status===order.status&&item.timestamp);
+  return {label:'Payment review required',since:entry?.timestamp||''};
+}
 function orderTimelineMarkup(order,now=new Date()){
+  const waiting=orderWaiting(order);
+  if(waiting){
+    const since=waiting.since?` · since <span title="${escapeText(waiting.since)}">${escapeText(shortIstTime(waiting.since,now))}</span>`:'';
+    return `<p class="order-waiting">${escapeText(waiting.label)}${since}</p>`;
+  }
   const steps=orderTimeline(order).map(step=>`<li class="step-${step.state}"${step.state==='current'?' aria-current="step"':''}><strong>${escapeText(step.label)}</strong><span${step.time?` title="${escapeText(step.time)}"`:''}>${step.time?escapeText(shortIstTime(step.time,now)):'—'}</span></li>`);
   return `<ol class="order-timeline" aria-label="Order progress">${steps.join('')}</ol>`;
 }
