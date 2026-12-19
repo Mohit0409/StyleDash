@@ -119,6 +119,14 @@ class Rules(unittest.TestCase):
         self.assertEqual(set(found["ids"]), {"NEW", "CUTOFF"})
         self.assertEqual(found["counts"]["awaiting_payment"], 2)
 
+    def test_payment_review_has_no_age_limit(self):
+        orders = [order("OLD", "payment_review_required", "paid", "cashfree", created="2026-09-01T00:00:00+00:00"),
+                  order("UNPAID", "payment_review_required", method="upi"), order("PLACED"),
+                  order("TEST", "payment_review_required", isPaymentTestOrder=True)]
+        found = run(orders, quick="payment_review")
+        self.assertEqual(set(found["ids"]), {"OLD", "UNPAID"})
+        self.assertEqual(found["counts"]["payment_review"], 2)
+
     def test_unfinished_checkouts_owe_no_cod_and_raise_no_gst_work(self):
         orders = [order("PLACED"), order("CHECKOUT", "payment_pending"), order("REVIEW", "payment_review_required")]
         found = run(orders, missing={"PLACED", "CHECKOUT", "REVIEW"})

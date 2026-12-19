@@ -11,8 +11,8 @@ from typing import Any, Callable
 
 IST = timezone(timedelta(hours=5, minutes=30))
 PAGE_SIZES = (25, 50, 100)
-QUICK_FILTERS = ("needs_tracking", "shipped", "awaiting_payment", "to_confirm", "to_pack", "cod_to_collect",
-                 "gst_missing", "no_supplier_bill")
+QUICK_FILTERS = ("needs_tracking", "shipped", "awaiting_payment", "payment_review", "to_confirm", "to_pack",
+                 "cod_to_collect", "gst_missing", "no_supplier_bill")
 DATE_RANGES = ("all", "today", "yesterday", "last7", "month", "custom")
 FULFILLMENT = ("all", "required", "test")
 # Same list as order_documents.OPEN_STATUSES (a test keeps them in step).
@@ -168,6 +168,8 @@ def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[st
         return status == "out_for_delivery"
     if name == "awaiting_payment":
         return awaiting_payment(order, now)
+    if name == "payment_review":
+        return status == "payment_review_required"  # no age limit: the money may already be received
     if name == "to_confirm":
         return awaiting_confirmation(order)
     if name == "to_pack":

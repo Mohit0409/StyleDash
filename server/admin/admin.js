@@ -185,7 +185,7 @@ function orderHistoryMarkup(order){
   return `<details class="order-history"><summary>History${moved?' · previous address':''}</summary><ul>${rows.map(row=>`<li>${escapeText(row)}</li>`).join('')}</ul></details>`;
 }
 // One-tap filters. Each count is for all customer orders, so it matches the list the chip opens.
-const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['awaiting_payment','Awaiting payment'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
+const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['awaiting_payment','Awaiting payment'],['payment_review','Payment review'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
 const ORDER_DATE_RANGES=[['all','All dates'],['today','Today'],['yesterday','Yesterday'],['last7','Last 7 days'],['month','This month'],['custom','Custom']];
 function orderChipsMarkup(counts,active){
   const chips=ORDER_QUICK_FILTERS.filter(([key])=>key!=='no_supplier_bill'||counts?.[key]!==undefined).map(([key,label])=>`<button type="button" class="order-chip" data-action="order-quick" data-quick="${key}" aria-pressed="${active===key}">${escapeText(label)} <strong>${escapeText(counts?.[key]??0)}</strong></button>`);
@@ -200,7 +200,7 @@ function orderSummaryMarkup(meta,filters){
   const counts=meta.counts||{},summary=meta.summary||{};
   const tile=(label,value,data,pressed)=>`<button type="button" class="order-tile" ${data} aria-pressed="${pressed}"><strong>${escapeText(value)}</strong><span>${escapeText(label)}</span></button>`;
   const quick=(label,key,value=counts[key]??0)=>tile(label,value,`data-action="order-quick" data-quick="${key}"`,filters.quick===key);
-  return `<div class="order-summary" role="group" aria-label="Order summary">${tile("Today's orders",summary.today??0,'data-action="order-today"',filters.range==='today')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
+  return `<div class="order-summary" role="group" aria-label="Order summary">${tile("Today's orders",summary.today??0,'data-action="order-today"',filters.range==='today')}${quick('Payment review','payment_review')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
 }
 // Whether a seller bill is uploaded for this order in Month-end Bills.
 function supplierBillBadge(state){
