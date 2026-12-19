@@ -200,7 +200,7 @@ function orderSummaryMarkup(meta,filters){
   const counts=meta.counts||{},summary=meta.summary||{};
   const tile=(label,value,data,pressed)=>`<button type="button" class="order-tile" ${data} aria-pressed="${pressed}"><strong>${escapeText(value)}</strong><span>${escapeText(label)}</span></button>`;
   const quick=(label,key,value=counts[key]??0)=>tile(label,value,`data-action="order-quick" data-quick="${key}"`,filters.quick===key);
-  return `<div class="order-summary" role="group" aria-label="Order summary">${tile("Today's orders",summary.today??0,'data-action="order-today"',filters.range==='today')}${quick('Payment review','payment_review')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
+  return `<div class="order-summary" role="group" aria-label="Order summary">${quick("Today's orders",'today_orders',summary.today??0)}${quick('Payment review','payment_review')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
 }
 // Whether a seller bill is uploaded for this order in Month-end Bills.
 function supplierBillBadge(state){
@@ -1632,7 +1632,6 @@ byId('content').addEventListener('click', async event => {
     if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
     if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};orderPage=1;byId('search').value='';await reloadOrders();return;}
     if(action==='order-quick'){await orderBarAction(button);return;}
-    if(action==='order-today'){await openOrderShortcut({range:orderFilters.range==='today'?'all':'today'});return;}
     if(action==='order-row'){setOrderExpanded(button.closest('.order-entry'),button.dataset.id,button.getAttribute('aria-expanded')!=='true');return;}
     if(action==='order-filters-toggle'||action==='external-report-toggle'){
       const panel=button.closest('.order-filters');

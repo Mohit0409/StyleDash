@@ -12,13 +12,16 @@ from typing import Any, Callable
 IST = timezone(timedelta(hours=5, minutes=30))
 PAGE_SIZES = (25, 50, 100)
 QUICK_FILTERS = ("needs_tracking", "shipped", "awaiting_payment", "payment_review", "to_confirm", "to_pack",
-                 "cod_to_collect", "gst_missing", "no_supplier_bill")
+                 "cod_to_collect", "gst_missing", "no_supplier_bill", "today_orders")
 DATE_RANGES = ("all", "today", "yesterday", "last7", "month", "custom")
 FULFILLMENT = ("all", "required", "test")
 # Same list as order_documents.OPEN_STATUSES (a test keeps them in step).
 OPEN_STATUSES = ("placed", "confirmed", "preparing", "packed", "out_for_delivery")
 # Checkouts that have not become an order: nothing to confirm, collect or classify yet.
 NOT_YET_ORDERS = ("payment_pending", "payment_review_required")
+PLACED_OR_LATER = (*OPEN_STATUSES, "delivered")
+# History notes that repeat the current status instead of recording that it was reached.
+REPEAT_NOTES = ("Customer cancellation requested", "Delivery address updated", "Cancellation request closed")
 # Same list as the server's "refund_pending" guard: fulfillment cannot continue in any of these.
 UNRESOLVED_REFUNDS = ("submitting", "submitted", "processing", "uncertain", "failed")
 # A checkout older than this is treated as abandoned rather than awaiting payment.
@@ -78,6 +81,27 @@ def _moment(value: Any) -> datetime | None:
 def ist_date(order: dict[str, Any]) -> date | None:
     moment = _moment(order.get("createdAt"))
     return moment.astimezone(IST).date() if moment else None
+
+
+def placed_date(order: dict[str, Any]) -> date | None:
+    """The India day the order first reached Placed or later; None if it never did.
+
+    A checkout counts on the day payment made it an order, which may be after the day it was started.
+    """
+    status = order.get("status")
+    if status in NOT_YET_ORDERS:
+        return None
+    reached = []
+    for entry in order.get("statusHistory") or []:
+        if (isinstance(entry, dict) and entry.get("status") in PLACED_OR_LATER
+                and not str(entry.get("note") or "").startswith(REPEAT_NOTES)):
+            moment = _moment(entry.get("timestamp"))
+            if moment:
+                reached.append(moment)
+    if reached:
+        return min(reached).astimezone(IST).date()
+    # Older records without that history: an order now placed or later dates from when it was created.
+    return ist_date(order) if status in PLACED_OR_LATER else None
 
 
 def date_bounds(query: dict[str, Any], today: date) -> tuple[date | None, date | None]:
@@ -157,11 +181,13 @@ def bill_state(order: dict[str, Any], billed: set[str] | None) -> str | None:
 
 
 def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[str, Any]], bool],
-                billed: set[str] | None, now: datetime) -> bool:
+                billed: set[str] | None, now: datetime, today: date) -> bool:
     """The one rule behind each chip, tile, badge and the list it opens."""
     if is_payment_test(order):
         return False
     status = order.get("status")
+    if name == "today_orders":
+        return placed_date(order) == today
     if name == "needs_tracking":
         return needs_tracking(order)
     if name == "shipped":
@@ -213,7 +239,7 @@ def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
     needle = query["q"].casefold()
     start, end = date_bounds(query, today)
     counts = {name: 0 for name in QUICK_FILTERS}
-    summary = {"today": 0, "codTotal": Decimal(0)}
+    cod_total = Decimal(0)
     statuses: set[str] = set()
     payments: set[str] = set()
     matching = []
@@ -226,12 +252,11 @@ def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
         created = ist_date(order)
         # Worked out at most once per order: the GST answer is the expensive one.
         missing = False if test else gst_missing(order)
-        hits = {name: quick_match(order, name, lambda _order: missing, billed, now) for name in QUICK_FILTERS}
+        hits = {name: quick_match(order, name, lambda _order: missing, billed, now, today) for name in QUICK_FILTERS}
         if not test:
             for name, hit in hits.items():
                 counts[name] += hit
-            summary["today"] += created == today
-            summary["codTotal"] += cod_outstanding(order) or 0
+            cod_total += cod_outstanding(order) or 0
         if query["status"] != "all" and status != query["status"]:
             continue
         if query["payment"] != "all" and payment != query["payment"]:
@@ -251,7 +276,7 @@ def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
     return {
         "matching": matching,
         "counts": counts,
-        "summary": {"today": summary["today"], "codTotal": float(summary["codTotal"])},
+        "summary": {"today": counts["today_orders"], "codTotal": float(cod_total)},
         "facets": {"statuses": sorted(filter(None, statuses)), "paymentStatuses": sorted(filter(None, payments))},
     }
 

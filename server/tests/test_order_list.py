@@ -88,7 +88,8 @@ class Rules(unittest.TestCase):
             found = run(orders, missing={"CONF", "TEST"}, quick=name, fulfillment="required")
             self.assertEqual(set(found["ids"]), ids, name)
             self.assertEqual(counts[name], len(ids), name)
-        self.assertEqual(run(orders)["summary"], {"today": 10, "codTotal": 649 + 599})
+        # GONE never reached Placed (no history, cancelled); AWAIT is still only a checkout.
+        self.assertEqual(run(orders)["summary"], {"today": 8, "codTotal": 649 + 599})
 
     def test_to_confirm_is_only_placed_orders_that_can_be_confirmed(self):
         yes = [order("COD"), order("PAID", pay="paid", method="cashfree"),
@@ -132,6 +133,33 @@ class Rules(unittest.TestCase):
         found = run(orders, missing={"PLACED", "CHECKOUT", "REVIEW"})
         self.assertEqual((found["counts"]["cod_to_collect"], found["counts"]["gst_missing"]), (1, 1))
         self.assertEqual(found["summary"]["codTotal"], 649)
+
+    def test_todays_orders_counts_the_day_an_order_was_placed(self):
+        yesterday, today = "2026-12-17T10:00:00+00:00", "2026-12-18T02:00:00+00:00"
+
+        def history(*steps):
+            return [{"status": status, "timestamp": at, "note": note} for status, at, note in steps]
+
+        orders = [
+            # Checkout yesterday, payment verified today.
+            order("PAID-TODAY", pay="paid", method="cashfree", created=yesterday, statusHistory=history(
+                ("payment_pending", yesterday, ""), ("placed", today, "Cashfree payment verified"))),
+            # Placed yesterday, moved on today.
+            order("PLACED-BEFORE", "confirmed", created=yesterday, statusHistory=history(
+                ("placed", yesterday, ""), ("confirmed", today, ""))),
+            order("LATE-NIGHT", created="2026-12-17T19:00:00+00:00"),  # 12:30 am on the 18th, no history
+            order("OLD-ADDRESS-EDIT", created=yesterday, statusHistory=history(
+                ("placed", today, "Delivery address updated by Vibe4You"))),
+            order("CANCELLED-AFTER", "cancelled", statusHistory=history(("placed", today, ""), ("cancelled", today, ""))),
+            order("NEVER-PLACED", "cancelled", statusHistory=history(
+                ("payment_pending", today, ""), ("cancelled", today, ""))),
+            order("CHECKOUT", "payment_pending", method="upi"),
+            order("REVIEW", "payment_review_required", "paid", "cashfree"),
+            order("TEST", isPaymentTestOrder=True),
+        ]
+        found = run(orders, quick="today_orders")
+        self.assertEqual(set(found["ids"]), {"PAID-TODAY", "LATE-NIGHT", "CANCELLED-AFTER"})
+        self.assertEqual((found["summary"]["today"], found["counts"]["today_orders"]), (3, 3))
 
     def test_date_ranges_use_the_india_day(self):
         orders = [order("LATE", created="2026-12-17T19:00:00+00:00"),  # 12:30 am on the 18th in India
