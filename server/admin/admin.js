@@ -185,7 +185,7 @@ function orderHistoryMarkup(order){
   return `<details class="order-history"><summary>History${moved?' · previous address':''}</summary><ul>${rows.map(row=>`<li>${escapeText(row)}</li>`).join('')}</ul></details>`;
 }
 // One-tap filters. Each count is for all customer orders, so it matches the list the chip opens.
-const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
+const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['awaiting_payment','Awaiting payment'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
 const ORDER_DATE_RANGES=[['all','All dates'],['today','Today'],['yesterday','Yesterday'],['last7','Last 7 days'],['month','This month'],['custom','Custom']];
 function orderChipsMarkup(counts,active){
   const chips=ORDER_QUICK_FILTERS.filter(([key])=>key!=='no_supplier_bill'||counts?.[key]!==undefined).map(([key,label])=>`<button type="button" class="order-chip" data-action="order-quick" data-quick="${key}" aria-pressed="${active===key}">${escapeText(label)} <strong>${escapeText(counts?.[key]??0)}</strong></button>`);

@@ -18,6 +18,7 @@ import order_list  # noqa: E402
 from server.tests import test_admin as admin_fixture  # noqa: E402
 
 TODAY = date(2026, 12, 18)
+NOW = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
 
 
 def order(oid, status="placed", pay="pending", method="cod", created="2026-12-18T08:00:00+00:00", **extra):
@@ -30,7 +31,7 @@ def order(oid, status="placed", pay="pending", method="cod", created="2026-12-18
 
 def run(orders, missing=(), **params):
     query = order_list.parse_params({key: [str(value)] for key, value in params.items()})
-    found = order_list.select(orders, query, TODAY, lambda row: row["id"] in missing)
+    found = order_list.select(orders, query, TODAY, lambda row: row["id"] in missing, now=NOW)
     found["ids"] = [row["id"] for row in found["matching"]]
     return found
 
@@ -78,7 +79,8 @@ class Rules(unittest.TestCase):
             order("TEST", "packed", deliveryMethod="outstation", isPaymentTestOrder=True),
         ]
         expected = {
-            "needs_tracking": {"NEEDS"}, "shipped": {"TRACKED"}, "to_confirm": {"PLACED", "AWAIT"},
+            "needs_tracking": {"NEEDS"}, "shipped": {"TRACKED"}, "to_confirm": {"PLACED"},
+            "awaiting_payment": {"AWAIT"},
             "to_pack": {"CONF", "PREP"}, "cod_to_collect": {"PLACED", "CODDUE"}, "gst_missing": {"CONF"},
         }
         counts = run(orders, missing={"CONF", "TEST"})["counts"]
@@ -87,6 +89,41 @@ class Rules(unittest.TestCase):
             self.assertEqual(set(found["ids"]), ids, name)
             self.assertEqual(counts[name], len(ids), name)
         self.assertEqual(run(orders)["summary"], {"today": 10, "codTotal": 649 + 599})
+
+    def test_to_confirm_is_only_placed_orders_that_can_be_confirmed(self):
+        yes = [order("COD"), order("PAID", pay="paid", method="cashfree"),
+               order("ADVANCE-PAID", codAdvanceAmount=50, codAdvancePaid=True),
+               order("REQUEST-CLOSED", cancellationRequest={"status": "rejected"}),
+               order("REFUND-DONE", pay="paid", method="upi", refundRequest={"status": "processed"})]
+        no = [order("CHECKOUT", "payment_pending", method="upi"),
+              order("REVIEW", "payment_review_required", "paid", "cashfree"),
+              order("UNPAID-ONLINE", method="upi"), order("ADVANCE-DUE", codAdvanceAmount=50, codAdvancePaid=False),
+              order("REFUNDED", pay="refunded", method="cashfree"),
+              order("ASKED", cancellationRequest={"status": "requested"}),
+              order("TEST", pay="paid", method="upi", isPaymentTestOrder=True),
+              order("CONFIRMED", "confirmed", "paid", "upi")]
+        no += [order(f"REFUND-{state}", pay="paid", method="upi", refundRequest={"status": state})
+               for state in order_list.UNRESOLVED_REFUNDS]
+        found = run(yes + no, quick="to_confirm")
+        self.assertEqual(set(found["ids"]), {row["id"] for row in yes})
+        self.assertEqual(found["counts"]["to_confirm"], len(yes))
+
+    def test_awaiting_payment_stops_after_48_hours(self):
+        def pending(oid, age):
+            return order(oid, "payment_pending", method="cashfree", created=(NOW - age).isoformat())
+        orders = [pending("NEW", timedelta(minutes=1)), pending("CUTOFF", timedelta(hours=48)),
+                  pending("STALE", timedelta(hours=48, seconds=1)),
+                  order("UNDATED", "payment_pending", method="upi", created=""),
+                  order("TEST", "payment_pending", method="upi", isPaymentTestOrder=True)]
+        found = run(orders, quick="awaiting_payment")
+        self.assertEqual(set(found["ids"]), {"NEW", "CUTOFF"})
+        self.assertEqual(found["counts"]["awaiting_payment"], 2)
+
+    def test_unfinished_checkouts_owe_no_cod_and_raise_no_gst_work(self):
+        orders = [order("PLACED"), order("CHECKOUT", "payment_pending"), order("REVIEW", "payment_review_required")]
+        found = run(orders, missing={"PLACED", "CHECKOUT", "REVIEW"})
+        self.assertEqual((found["counts"]["cod_to_collect"], found["counts"]["gst_missing"]), (1, 1))
+        self.assertEqual(found["summary"]["codTotal"], 649)
 
     def test_date_ranges_use_the_india_day(self):
         orders = [order("LATE", created="2026-12-17T19:00:00+00:00"),  # 12:30 am on the 18th in India

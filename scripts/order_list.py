@@ -11,12 +11,18 @@ from typing import Any, Callable
 
 IST = timezone(timedelta(hours=5, minutes=30))
 PAGE_SIZES = (25, 50, 100)
-QUICK_FILTERS = ("needs_tracking", "shipped", "to_confirm", "to_pack", "cod_to_collect", "gst_missing",
-                 "no_supplier_bill")
+QUICK_FILTERS = ("needs_tracking", "shipped", "awaiting_payment", "to_confirm", "to_pack", "cod_to_collect",
+                 "gst_missing", "no_supplier_bill")
 DATE_RANGES = ("all", "today", "yesterday", "last7", "month", "custom")
 FULFILLMENT = ("all", "required", "test")
 # Same list as order_documents.OPEN_STATUSES (a test keeps them in step).
 OPEN_STATUSES = ("placed", "confirmed", "preparing", "packed", "out_for_delivery")
+# Checkouts that have not become an order: nothing to confirm, collect or classify yet.
+NOT_YET_ORDERS = ("payment_pending", "payment_review_required")
+# Same list as the server's "refund_pending" guard: fulfillment cannot continue in any of these.
+UNRESOLVED_REFUNDS = ("submitting", "submitted", "processing", "uncertain", "failed")
+# A checkout older than this is treated as abandoned rather than awaiting payment.
+AWAITING_PAYMENT_WINDOW = timedelta(hours=48)
 
 
 def _first(params: dict[str, list[str]], name: str, default: str = "") -> str:
@@ -60,15 +66,18 @@ def is_payment_test(order: dict[str, Any]) -> bool:
     return order.get("isPaymentTestOrder") is True or order.get("fulfillmentRequired") is False
 
 
-def ist_date(order: dict[str, Any]) -> date | None:
-    text = str(order.get("createdAt") or "")
+def _moment(value: Any) -> datetime | None:
+    """A stored timestamp; one without a zone is UTC."""
     try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
     except ValueError:
         return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(IST).date()
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def ist_date(order: dict[str, Any]) -> date | None:
+    moment = _moment(order.get("createdAt"))
+    return moment.astimezone(IST).date() if moment else None
 
 
 def date_bounds(query: dict[str, Any], today: date) -> tuple[date | None, date | None]:
@@ -97,15 +106,40 @@ def needs_tracking(order: dict[str, Any]) -> bool:
 def cod_outstanding(order: dict[str, Any]) -> Decimal | None:
     """The amount still to collect, or None. Same figure as the order card's "Collect COD Balance" button.
 
-    An unfinished checkout (payment_pending) is not money owed, so it is left out.
+    An unfinished or unreviewed checkout is not money owed yet, so it is left out.
     """
     if (is_payment_test(order) or order.get("paymentMethod") != "cod" or order.get("paymentStatus") != "pending"
-            or order.get("status") in ("cancelled", "payment_pending")):
+            or order.get("status") in ("cancelled", *NOT_YET_ORDERS)):
         return None
     try:
         return Decimal(str(order.get("codAmountDue") or order.get("grandTotal") or 0))
     except InvalidOperation:
         return Decimal(0)
+
+
+def awaiting_confirmation(order: dict[str, Any]) -> bool:
+    """A placed order the card offers "Confirm Order" for, with verified payment or valid Cash on Delivery."""
+    if is_payment_test(order) or order.get("status") != "placed":
+        return False
+    cancellation, refund = order.get("cancellationRequest"), order.get("refundRequest")
+    if isinstance(cancellation, dict) and cancellation.get("status") == "requested":
+        return False
+    if isinstance(refund, dict) and refund.get("status") in UNRESOLVED_REFUNDS:
+        return False
+    if order.get("paymentStatus") == "paid":
+        return True
+    if order.get("paymentMethod") != "cod" or order.get("paymentStatus") != "pending":
+        return False
+    # A COD order that asks for a booking amount is valid only once that amount is paid.
+    return not order.get("codAdvanceAmount") or order.get("codAdvancePaid") is True
+
+
+def awaiting_payment(order: dict[str, Any], now: datetime) -> bool:
+    """A checkout still waiting for payment, started in the last 48 hours (exactly 48 hours counts)."""
+    if is_payment_test(order) or order.get("status") != "payment_pending":
+        return False
+    created = _moment(order.get("createdAt"))
+    return created is not None and now - created <= AWAITING_PAYMENT_WINDOW
 
 
 def bill_state(order: dict[str, Any], billed: set[str] | None) -> str | None:
@@ -123,7 +157,8 @@ def bill_state(order: dict[str, Any], billed: set[str] | None) -> str | None:
 
 
 def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[str, Any]], bool],
-                billed: set[str] | None = None) -> bool:
+                billed: set[str] | None, now: datetime) -> bool:
+    """The one rule behind each chip, tile, badge and the list it opens."""
     if is_payment_test(order):
         return False
     status = order.get("status")
@@ -131,14 +166,16 @@ def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[st
         return needs_tracking(order)
     if name == "shipped":
         return status == "out_for_delivery"
+    if name == "awaiting_payment":
+        return awaiting_payment(order, now)
     if name == "to_confirm":
-        return status in ("placed", "payment_pending")
+        return awaiting_confirmation(order)
     if name == "to_pack":
         return status in ("confirmed", "preparing")
     if name == "cod_to_collect":
         return cod_outstanding(order) is not None
     if name == "gst_missing":
-        return gst_missing(order)
+        return status not in NOT_YET_ORDERS and gst_missing(order)
     if name == "no_supplier_bill":
         return bill_state(order, billed) == "missing"
     return False
@@ -164,11 +201,13 @@ def search_match(order: dict[str, Any], needle: str) -> bool:
 
 
 def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
-           gst_missing: Callable[[dict[str, Any]], bool], billed: set[str] | None = None) -> dict[str, Any]:
+           gst_missing: Callable[[dict[str, Any]], bool], billed: set[str] | None = None,
+           now: datetime | None = None) -> dict[str, Any]:
     """The matching orders (newest first) plus the counts shown above the list, from one pass over all orders.
 
     The counts cover all customer orders whatever the filters, so a count equals the list its chip opens.
     """
+    now = now or datetime.now(timezone.utc)
     needle = query["q"].casefold()
     start, end = date_bounds(query, today)
     counts = {name: 0 for name in QUICK_FILTERS}
@@ -185,7 +224,7 @@ def select(orders: list[dict[str, Any]], query: dict[str, Any], today: date,
         created = ist_date(order)
         # Worked out at most once per order: the GST answer is the expensive one.
         missing = False if test else gst_missing(order)
-        hits = {name: quick_match(order, name, lambda _order: missing, billed) for name in QUICK_FILTERS}
+        hits = {name: quick_match(order, name, lambda _order: missing, billed, now) for name in QUICK_FILTERS}
         if not test:
             for name, hit in hits.items():
                 counts[name] += hit
