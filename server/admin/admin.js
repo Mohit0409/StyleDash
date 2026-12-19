@@ -1857,7 +1857,7 @@ function isPaidOnlineOrder(order){return ['upi','card'].includes(String(order?.p
 function isRefundableCodAdvance(order){return order?.paymentMethod==='cod'&&order?.codAdvancePaid===true&&!['packed','out_for_delivery'].includes(order?.status)&&order?.paymentStatus!=='refunded';}
 function activeRefundRequest(order){return ['submitting','submitted','processing','uncertain'].includes(String(order?.refundRequest?.status||''));}
 function orderActions(order){
-  const transitions={payment_pending:['cancelled'],payment_review_required:['placed','cancelled'],placed:['confirmed','cancelled'],confirmed:['preparing','packed','cancelled'],preparing:['out_for_delivery','cancelled'],packed:['out_for_delivery','cancelled'],out_for_delivery:['delivered','cancelled']};
+  const transitions={payment_pending:['cancelled'],payment_review_required:['placed','cancelled'],placed:['confirmed','cancelled'],confirmed:['preparing','packed','cancelled'],preparing:['packed','out_for_delivery','cancelled'],packed:['out_for_delivery','cancelled'],out_for_delivery:['delivered','cancelled']};
   const actions=transitions[order.status]||[];
   if(order.externalPayment)return order.cancellationRequest?.status==='requested'||order.paymentStatus==='refunded'?[]:actions.filter(status=>status!=='cancelled');
   if(order.cancellationRequest?.status==='requested')return actions.filter(status=>status==='cancelled');
@@ -1866,6 +1866,32 @@ function orderActions(order){
   return order.paymentStatus==='refunded'
     ? actions.filter(status=>status==='cancelled')
     : actions;
+}
+// The one next step for an order, used by both Cards and List; null when there is nothing to push forward.
+function primaryOrderAction(order){
+  if(['delivered','cancelled'].includes(order.status)||order.isPaymentTestOrder===true||order.fulfillmentRequired===false)return null;
+  if(order.cancellationRequest?.status==='requested'||['submitting','submitted','processing','uncertain','failed'].includes(String(order.refundRequest?.status||'')))return null;
+  const unverified=order.paymentMethod==='cashfree'&&!['paid','refunded','transferred'].includes(order.paymentStatus);
+  if(order.status==='payment_pending'){
+    if(order.paymentStatus==='pending'&&['external_pending','upi','card'].includes(order.paymentMethod))return {action:'manual-order-payment'};
+    return unverified?{action:'cashfree-payment-check'}:null;
+  }
+  if(order.status==='payment_review_required'&&unverified)return {action:'cashfree-payment-check'};
+  if(order.needsTracking)return {action:'save-tracking-id'};
+  const next=orderActions(order).find(status=>status!=='cancelled');
+  return next?{action:'order-status',value:next}:null;
+}
+// Moves that step to the front of the card's buttons and makes it the only highlighted one.
+function markPrimaryAction(card,order){
+  const bar=card.querySelector(':scope > .actions');
+  if(!bar)return;
+  bar.querySelectorAll(':scope > [data-action="order-status"]:not([data-value="cancelled"])').forEach(button=>{button.className='secondary';});
+  const wanted=primaryOrderAction(order);
+  const button=wanted&&bar.querySelector(`:scope > [data-action="${wanted.action}"]${wanted.value?`[data-value="${wanted.value}"]`:''}`);
+  if(!button)return;
+  button.className='success';
+  button.dataset.primary='';
+  bar.prepend(button);
 }
 function orderActionButton(order,next){
   if(next==='cancelled'&&(isPaidOnlineOrder(order)||isRefundableCodAdvance(order))){
@@ -2187,6 +2213,7 @@ function renderOrdersView(){
   syncBulkSelectionUi('orders');
   byId('content').querySelector('h2').insertAdjacentHTML('afterend',orderSummaryMarkup(orderMeta,orderFilters));
   if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
+  byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(order)markPrimaryAction(card,order);});
   byId('content').querySelectorAll('.order-card').forEach(groupDestructiveActions);
   if(orderView==='list')byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(order)addOrderRow(card,order);});
   drawOrderPins();
@@ -2228,13 +2255,6 @@ function groupDestructiveActions(card){
   menu.querySelector('div').append(...risky);
   bar.appendChild(menu);
 }
-// The step most likely to be wanted next, copied from the card so it does exactly what the card's button does.
-function primaryOrderButton(card,order){
-  const pick=selector=>card.querySelector(`:scope > .actions > ${selector}`);
-  return (order.needsTracking?pick('[data-action="save-tracking-id"]'):null)
-    ||pick('[data-action="order-status"]:not([data-value="cancelled"])')||pick('[data-action="manual-order-payment"]')
-    ||pick('[data-action="cashfree-payment-check"]')||pick('[data-action="mark-cod-paid"]');
-}
 // A compact row above the card; the card stays hidden until the row is tapped.
 function addOrderRow(card,order){
   const entry=document.createElement('div');
@@ -2248,7 +2268,7 @@ function addOrderRow(card,order){
   row.innerHTML=`<button type="button" class="order-row-main" data-action="order-row" data-id="${escapeText(order.id)}" aria-expanded="${open}"><strong class="order-row-ref">${escapeText(order.id)}</strong><span class="order-row-date">${escapeText(istDateTime(orderPlacedTime(order)))}</span><span class="order-row-customer">${escapeText(order.address?.name||'-')}</span><strong class="order-row-amount">₹${escapeText(order.grandTotal)}</strong></button><span class="order-row-badges">${test?'<span class="status-badge tone-slate">TEST</span>':''}${statusBadge(order.status)}${statusBadge(order.paymentStatus)}${tracking}</span><div class="order-row-next"></div>`;
   const select=card.querySelector(':scope > .bulk-select');
   if(select)row.prepend(select);
-  const next=primaryOrderButton(card,order);
+  const next=card.querySelector(':scope > .actions > [data-primary]'); // a copy, so it does exactly what the card's does
   const slot=row.querySelector('.order-row-next');
   if(next)slot.append(next.cloneNode(true));
   else if(order.cancellationRequest?.status==='requested')slot.innerHTML='<span class="order-row-alert">Cancellation requested</span>';

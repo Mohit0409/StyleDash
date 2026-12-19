@@ -223,6 +223,34 @@ test('the heading and Placed show the same creation time, with Paid on its own l
   assert.equal(context.orderPlacedTime(legacy), '2026-12-18T04:56:10Z');
 });
 
+test('one primary step per order, the same for cards and list', () => {
+  const step = extra => {
+    const found = context.primaryOrderAction(confirmed(extra));
+    return found ? [found.action, found.value].filter(Boolean).join(' ') : null;
+  };
+  assert.equal(step({ status: 'payment_pending', paymentMethod: 'cashfree' }), 'cashfree-payment-check');
+  assert.equal(step({ status: 'payment_pending', paymentMethod: 'external_pending' }), 'manual-order-payment');
+  assert.equal(step({ status: 'payment_review_required', paymentMethod: 'cashfree', paymentStatus: 'paid' }), 'order-status placed');
+  assert.equal(step({ status: 'payment_review_required', paymentMethod: 'cashfree' }), 'cashfree-payment-check');
+  assert.equal(step({ status: 'placed' }), 'order-status confirmed');
+  assert.equal(step({ status: 'confirmed' }), 'order-status preparing');
+  assert.equal(step({ status: 'preparing' }), 'order-status packed');
+  assert.equal(step({ status: 'packed', deliveryMethod: 'standard' }), 'order-status out_for_delivery', 'local');
+  assert.equal(step({ status: 'packed', deliveryMethod: 'outstation', needsTracking: true }), 'save-tracking-id');
+  assert.equal(step({ status: 'packed', deliveryMethod: 'outstation', trackingId: 'D1' }), 'order-status out_for_delivery');
+  assert.equal(step({ status: 'out_for_delivery' }), 'order-status delivered');
+  assert.equal(step({ status: 'out_for_delivery', needsTracking: true }), 'save-tracking-id');
+  assert.equal(step({ status: 'delivered' }), null, 'even with COD still to collect');
+  assert.equal(step({ status: 'cancelled' }), null);
+  assert.equal(step({ cancellationRequest: { status: 'requested' } }), null);
+  assert.equal(step({ status: 'packed', needsTracking: true, cancellationRequest: { status: 'requested' } }), null);
+  assert.equal(step({ refundRequest: { status: 'processing' } }), null);
+  assert.equal(step({ paymentStatus: 'refunded' }), null);
+  assert.equal(step({ isPaymentTestOrder: true }), null);
+  assert.deepEqual([...context.orderActions(confirmed({ status: 'preparing' }))], ['packed', 'out_for_delivery', 'cancelled']);
+  assert.equal(context.bulkSkipReason(confirmed({ status: 'preparing' }), 'packed'), '');
+});
+
 test('labels skip orders that must not ship and print the COD balance', () => {
   const order = (extra = {}) => ({ id: 'SD-20261218-A1B2C3', status: 'packed', paymentMethod: 'cod', paymentStatus: 'pending',
     grandTotal: 649, codAmountDue: 599, address: { name: 'Asha', phone: '9876543210', street: '12 MG road', city: 'neemuch', pincode: '458441' }, ...extra });

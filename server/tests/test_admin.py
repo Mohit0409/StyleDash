@@ -120,6 +120,22 @@ class AdminStoreTests(unittest.TestCase):
         actions = {row["action"] for row in self.store.audit()}
         self.assertTrue({"order_status", "inventory_adjustment", "vendor_approved", "customer_disabled"}.issubset(actions))
 
+    def test_a_preparing_order_can_be_packed_or_sent_out_with_the_same_guards(self):
+        app = ADMIN_SERVER.AdminApplication(self.database, self.key, ROOT / "server/payment-data/catalog.json", ROOT / "server/payment-data/settings.json", self.root / "data")
+        base = {"userId": "u1", "status": "preparing", "paymentStatus": "paid", "createdAt": "2026-08-13T00:00:00+00:00"}
+        extra = {"PACK": {}, "SEND": {}, "ASKED": {"cancellationRequest": {"status": "requested"}},
+                 "REFUNDING": {"refundRequest": {"status": "processing"}}, "REFUNDED": {"paymentStatus": "refunded"},
+                 "TEST": {"fulfillmentRequired": False}}
+        with app.payments.store.lock:
+            for oid, fields in extra.items():
+                app.payments.store.state["orders"][oid] = {**base, "id": oid, **fields}
+            app.payments.store.save()
+        self.assertEqual(app.update_order_status(self.admin["id"], "PACK", "packed")["status"], "packed")
+        self.assertEqual(app.update_order_status(self.admin["id"], "SEND", "out_for_delivery")["status"], "out_for_delivery")
+        for oid, code in (("ASKED", "cancellation_pending"), ("REFUNDING", "refund_pending"),
+                          ("REFUNDED", "refunded_order"), ("TEST", "no_fulfillment_order")):
+            self.assert_error(code, lambda: app.update_order_status(self.admin["id"], oid, "packed"))
+
     def test_cod_payment_collection_is_separate_audited_and_never_spoofs_razorpay(self):
         app = ADMIN_SERVER.AdminApplication(
             self.database, self.key, ROOT / "server/payment-data/catalog.json",
