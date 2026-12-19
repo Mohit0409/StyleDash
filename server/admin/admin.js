@@ -23,6 +23,7 @@ let orderView = (()=>{try{return localStorage.getItem(ORDER_VIEW_KEY)==='list'?'
 const expandedOrders = new Set(); // list rows opened to their full card
 // Phones only: these two panels start folded so the orders are near the top. Wider screens always show them.
 let orderFiltersOpen = false;
+let orderChipsOpen = false; // phones only: the quick-filter chips are folded behind a button
 let externalReportOpen = false;
 let currentShopProducts = [];
 let shopProductStores = [];
@@ -2221,19 +2222,20 @@ function renderOrdersView(){
 // Quick filters and the view switch sit in the pinned bar with the search, so they stay in reach while scrolling.
 function drawOrderPins(){
   const pins=byId('order-pins');
-  const swiped=pins.querySelector('.order-chips')?.scrollLeft||0; // a swiped row stays where it was
-  pins.innerHTML=orderChipsMarkup(orderMeta.counts,orderFilters.quick)+orderViewMarkup(orderView);
+  const chosen=ORDER_QUICK_FILTERS.some(([key])=>key===orderFilters.quick)?1:0;
+  pins.innerHTML=`<button type="button" class="secondary chips-toggle" data-action="order-chips-toggle" aria-expanded="${orderChipsOpen}">Filters${chosen?` (${chosen})`:''}</button>`+orderChipsMarkup(orderMeta.counts,orderFilters.quick)+orderViewMarkup(orderView);
+  pins.classList.toggle('folded',!orderChipsOpen);
   pins.hidden=false;
-  pins.querySelector('.order-chips').scrollLeft=swiped;
 }
 function hideOrderPins(){const pins=byId('order-pins');pins.hidden=true;pins.innerHTML='';}
 async function orderBarAction(button){
   const {action,quick,view}=button.dataset;
-  if(action==='order-quick')await openOrderShortcut({quick:orderFilters.quick===quick?'':quick});
+  if(action==='order-quick'){orderChipsOpen=false;await openOrderShortcut({quick:orderFilters.quick===quick?'':quick});}
   if(action==='order-view'){orderView=view==='list'?'list':'cards';try{localStorage.setItem(ORDER_VIEW_KEY,orderView);}catch{}renderOrdersView();}
 }
 byId('order-pins').addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]'); if(!button)return;
+  if(button.dataset.action==='order-chips-toggle'){orderChipsOpen=!orderChipsOpen;drawOrderPins();return;}
   button.disabled=true; error(''); status('');
   try{
     await orderBarAction(button);

@@ -146,7 +146,9 @@ img.inventory-thumbnail{display:block;object-fit:contain!important;object-positi
 .order-pins .order-chips{flex:1;min-width:0;margin:0;gap:6px}
 .order-pins .order-chip{padding:6px 9px;font-size:11px}
 .order-pins .order-view{align-self:center;flex:none}
-@media(max-width:999px){.order-pins .order-chips{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;padding:2px 0 4px}.order-pins .order-chip{flex:none}.order-pins .order-view button{padding:8px 10px}}
+.order-pins .chips-toggle{display:none}
+@media(max-width:500px){.order-pins{flex-wrap:wrap}.order-pins .chips-toggle{display:inline-block;padding:8px 12px;font-size:12px}.order-pins .order-view{margin-left:auto}.order-pins .order-chips{order:1;flex-basis:100%}.order-pins.folded .order-chip:not([aria-pressed=true]){display:none}.order-pins.folded .order-chips:not(:has([aria-pressed=true])){display:none}}
+@media(max-width:999px){.order-pins .order-view button{padding:8px 10px}}
 .admin-bar .toolbar{flex:1;margin:0;min-width:0}
 .admin-bar .toolbar[hidden]{display:none}
 .admin-main>.error,.admin-main>.status{min-height:0;margin:4px 0}
