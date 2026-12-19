@@ -209,6 +209,20 @@ test('a cancelled order keeps Placed even without history', () => {
   assert.deepEqual(steps.map(s => [s.key, s.time]), [['placed', ''], ['cancelled', '2026-12-14T04:00:00Z']]);
 });
 
+test('the heading and Placed show the same creation time, with Paid on its own line', () => {
+  const order = { status: 'placed', paymentStatus: 'paid', createdAt: '2026-12-18T04:52:00Z',
+    paymentVerifiedAt: '2026-12-18T04:56:10Z', statusHistory: [{ status: 'placed', timestamp: '2026-12-18T04:56:10Z' }] };
+  assert.equal(context.orderTimeline(order)[0].time, order.createdAt);
+  assert.match(context.orderPaidMarkup(order), />Paid 10:26 am</);
+  assert.match(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-19T04:56:00Z' }), />Paid 19 Dec 2026, 10:26 am</);
+  assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-18T04:52:40Z' }), '', 'same minute');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-17T04:00:00Z' }), '', 'payment moved from an earlier order');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentStatus: 'pending' }), '', 'a COD booking payment is not "Paid"');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: undefined }), '', 'never guessed');
+  const legacy = { status: 'placed', statusHistory: order.statusHistory };
+  assert.equal(context.orderPlacedTime(legacy), '2026-12-18T04:56:10Z');
+});
+
 test('labels skip orders that must not ship and print the COD balance', () => {
   const order = (extra = {}) => ({ id: 'SD-20261218-A1B2C3', status: 'packed', paymentMethod: 'cod', paymentStatus: 'pending',
     grandTotal: 649, codAmountDue: 599, address: { name: 'Asha', phone: '9876543210', street: '12 MG road', city: 'neemuch', pincode: '458441' }, ...extra });

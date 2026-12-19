@@ -207,6 +207,19 @@ function supplierBillBadge(state){
   if(state==='linked')return '<span class="status-badge tone-green">Bill linked</span>';
   return state==='missing'?'<span class="status-badge tone-slate">No bill</span>':'';
 }
+// Placed is when the order was created; the recorded history stands in for an older record without that.
+function orderPlacedTime(order){
+  return order.createdAt||(Array.isArray(order.statusHistory)?order.statusHistory:[]).find(item=>item?.status==='placed'&&item.timestamp)?.timestamp||'';
+}
+// Payment recorded after the order was created, such as a checkout paid a few minutes later.
+function orderPaidMarkup(order){
+  if(!['paid','refunded','partially_refunded','transferred'].includes(order.paymentStatus))return '';
+  const value=order.paymentVerifiedAt||order.paidAt,paid=parseStoredTime(value),placed=parseStoredTime(orderPlacedTime(order));
+  if(!paid||!placed||Math.floor(paid.getTime()/60000)<=Math.floor(placed.getTime()/60000))return '';
+  const p=istParts(paid),q=istParts(placed),sameDay=p.day===q.day&&p.month===q.month&&p.year===q.year;
+  const text=sameDay?`${p.hour}:${p.minute} ${p.dayPeriod.toLowerCase()}`:istDateTime(value);
+  return `<span class="muted order-paid" title="${escapeText(value)}">Paid ${escapeText(text)}</span>`;
+}
 // Where an order is, with the times its history recorded. A time is never guessed: a step the order has
 // passed without one (or the branch it did not take, Preparing or Packed) shows a dash.
 const TIMELINE_STEPS=[['placed','Placed'],['confirmed','Confirmed'],['preparing','Preparing'],['packed','Packed'],['out_for_delivery','Out for delivery'],['delivered','Delivered']];
@@ -216,6 +229,7 @@ function orderTimeline(order){
     // The first entry for a status is when it was reached; later notes repeat the current status.
     if(entry?.status&&entry.timestamp&&!times[entry.status]&&!String(entry.note||'').startsWith('Customer cancellation requested'))times[entry.status]=entry.timestamp;
   }
+  if(order.createdAt)times.placed=order.createdAt; // the same moment the card heading shows
   const current=TIMELINE_STEPS.findIndex(([key])=>key===order.status);
   const reached=TIMELINE_STEPS.reduce((last,[key],index)=>times[key]&&index>last?index:last,current);
   const steps=TIMELINE_STEPS.map(([key,label],index)=>({key,label,time:times[key]||'',
@@ -232,7 +246,7 @@ function shortIstTime(value,now=new Date()){
 }
 // A checkout that is not an order yet has no fulfilment steps: one line says what it is waiting for.
 function orderWaiting(order){
-  if(order.status==='payment_pending')return {label:'Awaiting payment',since:order.createdAt||''};
+  if(order.status==='payment_pending')return {label:'Awaiting payment',since:orderPlacedTime(order)};
   if(order.status!=='payment_review_required')return null;
   // Only a recorded review time is shown; when review started is never guessed.
   const entry=(Array.isArray(order.statusHistory)?order.statusHistory:[]).find(item=>item?.status===order.status&&item.timestamp);
@@ -2120,7 +2134,7 @@ function renderOrdersView(){
     const labelButton=labelSkipReason(order)?'':'<button class="secondary" data-action="print-label" data-id="'+escapeText(order.id)+'">Print Label</button>';
     const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${accountButton}${receiptButton}${taxButtons}${trackingButton}${labelButton}${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
     const codAdvance=order.paymentMethod==='cod'&&Number(order.codAdvanceAmount||0)>0?`<div class="order-cancellation"><strong>COD advance</strong><span>Rs ${escapeText(order.codAdvanceAmount)} online ${order.codAdvancePaid===true?'paid':'pending'} | Rs ${escapeText(codDue)} due at delivery</span></div>`:'';
-    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong>${supplierBillBadge(order.supplierBill)}</div></div>${paymentTest?'':orderTimelineMarkup(order)}<div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
+    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(orderPlacedTime(order))}</span>${orderPaidMarkup(order)}</div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong>${supplierBillBadge(order.supplierBill)}</div></div>${paymentTest?'':orderTimelineMarkup(order)}<div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
   }).join('');
   byId('content').innerHTML=`<h2>Recent orders</h2>${filters}<div class="grid">${cards||'<p>No orders match the selected filters.</p>'}</div>${orderPagerMarkup()}`;
   const createButton=document.createElement('button');createButton.className='success';createButton.dataset.action='create-manual-order';createButton.textContent='Create Manual Order';
@@ -2231,7 +2245,7 @@ function addOrderRow(card,order){
   const open=expandedOrders.has(order.id);
   const test=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
   const tracking=order.trackingId?`<span class="order-row-tracking">${escapeText(order.trackingId)}</span>`:order.needsTracking?'<span class="status-badge tone-rose">Missing</span>':'';
-  row.innerHTML=`<button type="button" class="order-row-main" data-action="order-row" data-id="${escapeText(order.id)}" aria-expanded="${open}"><strong class="order-row-ref">${escapeText(order.id)}</strong><span class="order-row-date">${escapeText(istDateTime(order.createdAt))}</span><span class="order-row-customer">${escapeText(order.address?.name||'-')}</span><strong class="order-row-amount">₹${escapeText(order.grandTotal)}</strong></button><span class="order-row-badges">${test?'<span class="status-badge tone-slate">TEST</span>':''}${statusBadge(order.status)}${statusBadge(order.paymentStatus)}${tracking}</span><div class="order-row-next"></div>`;
+  row.innerHTML=`<button type="button" class="order-row-main" data-action="order-row" data-id="${escapeText(order.id)}" aria-expanded="${open}"><strong class="order-row-ref">${escapeText(order.id)}</strong><span class="order-row-date">${escapeText(istDateTime(orderPlacedTime(order)))}</span><span class="order-row-customer">${escapeText(order.address?.name||'-')}</span><strong class="order-row-amount">₹${escapeText(order.grandTotal)}</strong></button><span class="order-row-badges">${test?'<span class="status-badge tone-slate">TEST</span>':''}${statusBadge(order.status)}${statusBadge(order.paymentStatus)}${tracking}</span><div class="order-row-next"></div>`;
   const select=card.querySelector(':scope > .bulk-select');
   if(select)row.prepend(select);
   const next=primaryOrderButton(card,order);
