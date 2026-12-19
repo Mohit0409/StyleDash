@@ -17,7 +17,7 @@ const phoneStart = script.indexOf('function normalizeWhatsAppPhone(');
 const phoneEnd = script.indexOf('function whatsAppContact(');
 const reasonsLine = script.split('\n').find(line => line.startsWith('const KEEP_ORDER_REASONS='));
 const actionsStart = script.indexOf('function orderActionLabel(');
-const actionsEnd = script.indexOf('function orderActionButton(');
+const actionsEnd = script.indexOf('function statusTone(');
 vm.runInNewContext([escapeLine, reasonsLine, script.slice(actionsStart, actionsEnd), script.slice(phoneStart, phoneEnd), script.slice(start, end)].join('\n'), context);
 const value = expression => vm.runInContext(expression, context);
 
@@ -249,6 +249,12 @@ test('one primary step per order, the same for cards and list', () => {
   assert.equal(step({ isPaymentTestOrder: true }), null);
   assert.deepEqual([...context.orderActions(confirmed({ status: 'preparing' }))], ['packed', 'out_for_delivery', 'cancelled']);
   assert.equal(context.bulkSkipReason(confirmed({ status: 'preparing' }), 'packed'), '');
+});
+
+test('the refund button shows the exact amount, not whole rupees', () => {
+  const paid = confirmed({ paymentMethod: 'upi', paymentStatus: 'paid', grandTotal: 649.5 });
+  assert.match(context.orderActionButton(paid, 'cancelled'), /Refund ₹649\.50 &amp; Cancel</);
+  assert.match(context.orderActionButton({ ...paid, grandTotal: 649 }, 'cancelled'), /Refund ₹649 &amp; Cancel</);
 });
 
 test('labels skip orders that must not ship and print the COD balance', () => {

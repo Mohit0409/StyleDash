@@ -994,7 +994,7 @@ async function refundCancellationReasonFor(order){
   const codAdvance=order?.paymentMethod==='cod'&&order?.codAdvancePaid===true;
   const amount=Number(codAdvance?order?.codAdvanceAmount:order?.grandTotal||0);
   const paymentMethod=codAdvance?'COD booking':String(order?.paymentMethod||'online').toUpperCase();
-  const amountText=Number.isFinite(amount)?amount.toFixed(0):String(codAdvance?order?.codAdvanceAmount:order?.grandTotal||'');
+  const amountText=rupeesText(amount); // exact, the same figure as the summary above the form
   const values=await formDialog(`Refund ₹${amountText} and cancel order`,[
     noteField(moneySummaryLines(order,'razorpay')),
     {name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},
@@ -1898,7 +1898,7 @@ function orderActionButton(order,next){
   if(next==='cancelled'&&(isPaidOnlineOrder(order)||isRefundableCodAdvance(order))){
     const refund=order.refundRequest||{};
     const amount=Number(isRefundableCodAdvance(order)?order.codAdvanceAmount:order.grandTotal||0);
-    const amountText=Number.isFinite(amount)?amount.toFixed(0):String(isRefundableCodAdvance(order)?order.codAdvanceAmount:order.grandTotal||'');
+    const amountText=rupeesText(amount);
     if(refund.status==='uncertain')return '<button class="secondary" disabled>Refund needs Razorpay review</button>';
     if(['submitting','submitted','processing'].includes(refund.status))return '<button class="secondary" disabled>Refund pending</button>';
     const retry=refund.status==='failed';
@@ -2124,7 +2124,7 @@ function cancellationRequestMarkup(order){const request=order.cancellationReques
 function refundRequestMarkup(order){
   const request=order.refundRequest;if(!request)return '';
   const amount=Number(request.amount||0)/100;
-  const amountText=Number.isFinite(amount)?amount.toFixed(0):'-';
+  const amountText=Number.isFinite(amount)?rupeesText(amount):'-';
   const provider=request.razorpayRefundId?` | Razorpay: ${escapeText(request.razorpayRefundId)}`:'';
   const messages={
     submitting:'Submitting full refund to Razorpay. Do not retry.',
