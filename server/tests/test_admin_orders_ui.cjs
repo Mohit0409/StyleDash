@@ -218,6 +218,8 @@ test('the heading and Placed show the same creation time, with Paid on its own l
   assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-18T04:52:40Z' }), '', 'same minute');
   assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-17T04:00:00Z' }), '', 'payment moved from an earlier order');
   assert.equal(context.orderPaidMarkup({ ...order, paymentStatus: 'pending' }), '', 'a COD booking payment is not "Paid"');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentMethod: 'cod' }), '', 'a COD booking time is not when the balance was paid');
+  assert.equal(context.orderPaidMarkup({ ...order, externalPayment: { amountPaise: 100 } }), '', 'outside payment is stamped with the verification time');
   assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: undefined }), '', 'never guessed');
   const legacy = { status: 'placed', statusHistory: order.statusHistory };
   assert.equal(context.orderPlacedTime(legacy), '2026-12-18T04:56:10Z');
@@ -281,4 +283,10 @@ test('QR code is made only for text that fits it', () => {
 test('steps before the current one are never shown as still to come', () => {
   const steps = structuredClone(context.orderTimeline({ status: 'out_for_delivery', statusHistory: [{ status: 'placed', timestamp: '2026-12-10T04:00:00Z' }] }));
   assert.deepEqual(steps.map(s => s.state), ['done', 'skipped', 'skipped', 'skipped', 'current', 'upcoming']);
+});
+
+test('the Cancel / refund chip and tile exist and open the same list', () => {
+  const html = context.orderSummaryMarkup({ counts: { cancel_refund: 2 }, summary: {} }, { quick: 'cancel_refund' });
+  assert.match(html, /data-quick="cancel_refund" aria-pressed="true"><strong>2<\/strong><span>Cancel \/ refund</);
+  assert.match(context.orderChipsMarkup({ cancel_refund: 2 }, ''), /data-quick="cancel_refund"[^>]*>Cancel \/ refund <strong>2</);
 });

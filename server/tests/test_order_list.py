@@ -109,6 +109,25 @@ class Rules(unittest.TestCase):
         self.assertEqual(set(found["ids"]), {row["id"] for row in yes})
         self.assertEqual(found["counts"]["to_confirm"], len(yes))
 
+    def test_cancel_refund_chip_lists_what_to_confirm_leaves_out(self):
+        yes = [order("ASKED", cancellationRequest={"status": "requested"}),
+               order("ASKED-PAID", "confirmed", "paid", "upi", cancellationRequest={"status": "requested"})]
+        yes += [order(f"REFUND-{state}", pay="paid", method="upi", refundRequest={"status": state})
+                for state in order_list.UNRESOLVED_REFUNDS]
+        # A failed refund on an already cancelled order still needs the owner.
+        yes.append(order("CANCELLED-FAILED", "cancelled", "paid", "upi", refundRequest={"status": "failed"}))
+        no = [order("PLAIN"), order("CLOSED", cancellationRequest={"status": "rejected"}),
+              order("DONE", pay="refunded", method="upi", refundRequest={"status": "processed"}),
+              order("CANCELLED-ASKED", "cancelled", "paid", "upi", cancellationRequest={"status": "requested"}),
+              order("TEST", pay="paid", method="upi", isPaymentTestOrder=True,
+                    refundRequest={"status": "failed"})]
+        found = run(yes + no, quick="cancel_refund")
+        self.assertEqual(set(found["ids"]), {row["id"] for row in yes})
+        self.assertEqual(found["counts"]["cancel_refund"], len(yes))
+        # Nothing is in both lists: an order is either offered Confirm or waiting on the owner's decision.
+        both = run(yes + no, quick="to_confirm")
+        self.assertFalse(set(both["ids"]) & set(found["ids"]))
+
     def test_awaiting_payment_stops_after_48_hours(self):
         def pending(oid, age):
             return order(oid, "payment_pending", method="cashfree", created=(NOW - age).isoformat())

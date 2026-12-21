@@ -186,7 +186,7 @@ function orderHistoryMarkup(order){
   return `<details class="order-history"><summary>History${moved?' · previous address':''}</summary><ul>${rows.map(row=>`<li>${escapeText(row)}</li>`).join('')}</ul></details>`;
 }
 // One-tap filters. Each count is for all customer orders, so it matches the list the chip opens.
-const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['awaiting_payment','Awaiting payment'],['payment_review','Payment review'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
+const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['awaiting_payment','Awaiting payment'],['payment_review','Payment review'],['cancel_refund','Cancel / refund'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
 const ORDER_DATE_RANGES=[['all','All dates'],['today','Today'],['yesterday','Yesterday'],['last7','Last 7 days'],['month','This month'],['custom','Custom']];
 function orderChipsMarkup(counts,active){
   const chips=ORDER_QUICK_FILTERS.filter(([key])=>key!=='no_supplier_bill'||counts?.[key]!==undefined).map(([key,label])=>`<button type="button" class="order-chip" data-action="order-quick" data-quick="${key}" aria-pressed="${active===key}">${escapeText(label)} <strong>${escapeText(counts?.[key]??0)}</strong></button>`);
@@ -201,7 +201,7 @@ function orderSummaryMarkup(meta,filters){
   const counts=meta.counts||{},summary=meta.summary||{};
   const tile=(label,value,data,pressed)=>`<button type="button" class="order-tile" ${data} aria-pressed="${pressed}"><strong>${escapeText(value)}</strong><span>${escapeText(label)}</span></button>`;
   const quick=(label,key,value=counts[key]??0)=>tile(label,value,`data-action="order-quick" data-quick="${key}"`,filters.quick===key);
-  return `<div class="order-summary" role="group" aria-label="Order summary">${quick("Today's orders",'today_orders',summary.today??0)}${quick('Payment review','payment_review')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
+  return `<div class="order-summary" role="group" aria-label="Order summary">${quick("Today's orders",'today_orders',summary.today??0)}${quick('Payment review','payment_review')}${quick('Cancel / refund','cancel_refund')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
 }
 // Whether a seller bill is uploaded for this order in Month-end Bills.
 function supplierBillBadge(state){
@@ -215,6 +215,9 @@ function orderPlacedTime(order){
 // Payment recorded after the order was created, such as a checkout paid a few minutes later.
 function orderPaidMarkup(order){
   if(!['paid','refunded','partially_refunded','transferred'].includes(order.paymentStatus))return '';
+  // A COD order's recorded payment may be only the booking amount, and a payment made outside the website is
+  // stamped with when it was verified, so neither says when the customer paid.
+  if(order.paymentMethod==='cod'||order.externalPayment)return '';
   const value=order.paymentVerifiedAt||order.paidAt,paid=parseStoredTime(value),placed=parseStoredTime(orderPlacedTime(order));
   if(!paid||!placed||Math.floor(paid.getTime()/60000)<=Math.floor(placed.getTime()/60000))return '';
   const p=istParts(paid),q=istParts(placed),sameDay=p.day===q.day&&p.month===q.month&&p.year===q.year;

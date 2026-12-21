@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 IST = timezone(timedelta(hours=5, minutes=30))
 PAGE_SIZES = (25, 50, 100)
-QUICK_FILTERS = ("needs_tracking", "shipped", "awaiting_payment", "payment_review", "to_confirm", "to_pack",
+QUICK_FILTERS = ("needs_tracking", "shipped", "awaiting_payment", "payment_review", "cancel_refund", "to_confirm", "to_pack",
                  "cod_to_collect", "gst_missing", "no_supplier_bill", "today_orders")
 DATE_RANGES = ("all", "today", "yesterday", "last7", "month", "custom")
 FULFILLMENT = ("all", "required", "test")
@@ -141,14 +141,22 @@ def cod_outstanding(order: dict[str, Any]) -> Decimal | None:
         return Decimal(0)
 
 
+def needs_resolution(order: dict[str, Any]) -> bool:
+    """An open cancellation request, or a refund that is not finished (including a failed one).
+
+    These orders are not offered "Confirm Order", so they get their own chip instead of dropping out of sight.
+    """
+    cancellation, refund = order.get("cancellationRequest"), order.get("refundRequest")
+    if isinstance(cancellation, dict) and cancellation.get("status") == "requested" and order.get("status") != "cancelled":
+        return True
+    return isinstance(refund, dict) and refund.get("status") in UNRESOLVED_REFUNDS
+
+
 def awaiting_confirmation(order: dict[str, Any]) -> bool:
     """A placed order the card offers "Confirm Order" for, with verified payment or valid Cash on Delivery."""
     if is_payment_test(order) or order.get("status") != "placed":
         return False
-    cancellation, refund = order.get("cancellationRequest"), order.get("refundRequest")
-    if isinstance(cancellation, dict) and cancellation.get("status") == "requested":
-        return False
-    if isinstance(refund, dict) and refund.get("status") in UNRESOLVED_REFUNDS:
+    if needs_resolution(order):
         return False
     if order.get("paymentStatus") == "paid":
         return True
@@ -196,6 +204,8 @@ def quick_match(order: dict[str, Any], name: str, gst_missing: Callable[[dict[st
         return awaiting_payment(order, now)
     if name == "payment_review":
         return status == "payment_review_required"  # no age limit: the money may already be received
+    if name == "cancel_refund":
+        return needs_resolution(order)
     if name == "to_confirm":
         return awaiting_confirmation(order)
     if name == "to_pack":
