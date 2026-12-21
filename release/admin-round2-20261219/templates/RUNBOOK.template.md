@@ -5,7 +5,7 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 **Only the admin service restarts.** The shop and checkout keep running. Customers see nothing different.
 
 ## Read this first
-- **Reviewed.** An independent Tester and an independent Security review passed the first build (reports in `reviews/`). Their findings were fixed in this build: the new "Cancel / refund" chip, the "Paid" line, and rollback on a dropped connection. A short re-check of those changes is recorded in `reviews/RECHECK.md`. Deploy inside `tmux` anyway.
+- **Reviewed.** An independent Tester and an independent Security review passed the first build (reports in `reviews/TESTER.md` and `reviews/SECURITY.md`). Their findings were fixed in this build: the new "Cancel / refund" chip, the "Paid" line, and rollback on a dropped connection. A short re-check of only those changes gave Security PASS and Tester PASS WITH CONDITIONS (low; see `reviews/RECHECK.md`). Deploy inside `tmux` anyway.
 - **Built on the live files of 19 December 2026** (integrity manifest `2d63885b…`). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
 - **One rule changes on the server:** an order being prepared can now be marked packed. Packing has a consequence that already exists: the Rs 50 COD booking amount is no longer refunded if the order is then cancelled.
 
