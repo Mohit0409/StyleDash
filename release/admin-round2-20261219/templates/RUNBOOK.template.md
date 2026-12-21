@@ -5,15 +5,16 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 **Only the admin service restarts.** The shop and checkout keep running. Customers see nothing different.
 
 ## Read this first
-- **No independent Tester or Security review has been done on this package.** `AGENTS.md` asks for both before an admin release. Deploy only after they pass for the hashes below, or after you decide to go without them.
+- **Reviewed.** An independent Tester and an independent Security review passed the first build (reports in `reviews/`). Their findings were fixed in this build: the new "Cancel / refund" chip, the "Paid" line, and rollback on a dropped connection. A short re-check of those changes is recorded in `reviews/RECHECK.md`. Deploy inside `tmux` anyway.
 - **Built on the live files of 19 December 2026** (integrity manifest `2d63885b…`). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
 - **One rule changes on the server:** an order being prepared can now be marked packed. Packing has a consequence that already exists: the Rs 50 COD booking amount is no longer refunded if the order is then cancelled.
 
 ## What changes in the admin
-- "To confirm" counts only placed orders you can confirm. New chips: "Awaiting payment" (checkouts from the last 48 hours) and "Payment review" (also a tile).
+- "To confirm" counts only placed orders you can confirm. New chips: "Awaiting payment" (checkouts from the last 48 hours), "Payment review" (also a tile) and "Cancel / refund" (also a tile).
 - "Today's orders" counts orders placed today, not checkouts that were started.
+- **"Cancel / refund" lists orders you must decide on:** a customer asked to cancel, or a refund is still in progress or failed. Such an order is not offered "Confirm Order" and is not counted in "To confirm", so look at this chip each day. (Customers asking to cancel do not send you a notification.)
 - "COD to collect" and "GST missing" leave out checkouts awaiting payment or review.
-- A checkout shows one "Awaiting payment" or "Payment review required" line instead of an empty timeline. A "Paid" line appears when payment came later.
+- A checkout shows one "Awaiting payment" or "Payment review required" line instead of an empty timeline. A "Paid" line appears when an online payment came later than the order. It is not shown for COD or for payments you recorded yourself.
 - "Mark Packed" for orders being prepared; Cards and List highlight the same next step. A delivered or cancelled order has none. In List view a delivered COD order no longer shows "Collect" in its row; the button is still on the card.
 - Filter chips wrap instead of scrolling sideways. On narrow phones they fold behind "Filters".
 - Refund buttons show the exact amount.
@@ -59,7 +60,7 @@ The preflight only reads. **Any `FAIL`: stop and keep the output.** If the conne
 ./ADMR2_DEPLOY.sh --deploy /root/admr2/ADMR2_PAYLOAD_20261219.zip
 #   prompt:  Type RELEASE APPROVED @@PAYLOAD_SHA256@@ to continue:
 ```
-Before it stops anything it runs the new rules over your real orders, read-only, and prints two lines: `ADMR2_ORDERS_CHECK=OK` and `ADMR2_COUNTS`. The second shows your real counts, old then new (for example `to_confirm=135->12`).
+Before it stops anything it runs the new rules over your real orders, read-only, and prints two lines: `ADMR2_ORDERS_CHECK=OK` and `ADMR2_COUNTS` (now also with `cancel_refund=N`, the number of orders waiting for your decision). The second shows your real counts, old then new (for example `to_confirm=135->12`).
 
 Success line: `ADMR2_DEPLOYMENT=PASS ... rollback_snapshot=... records_lost=no ...`. **Write down `rollback_snapshot=`.** A couple of `curl: (7)` lines during the restart are normal.
 
@@ -76,7 +77,7 @@ cd /opt/vibe4you-production && sha256sum --quiet -c .migration/artifact-files-re
 ## Browser check (admin)
 Close old admin tabs, open a new one and sign in.
 1. The menu badge, the "To confirm" tile and the "To confirm" chip show the same number, and the list it opens has that many.
-2. Open "Awaiting payment", "Payment review" and "Today's orders": each list matches its number.
+2. Open "Awaiting payment", "Payment review", "Cancel / refund" and "Today's orders": each list matches its number.
 3. An order being prepared offers "Mark Packed". Press it only on an order you are really packing.
 4. On your phone: "Filters" opens the chips and nothing scrolls sideways.
 5. Print one label.

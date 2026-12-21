@@ -478,6 +478,7 @@ print(f"ADMR2_ORDERS_CHECK=OK orders_read={len(orders)}")
 print(f"ADMR2_COUNTS to_confirm={confirm_before}->{counts['to_confirm']} "
       f"cod_to_collect={cod_before}->{counts['cod_to_collect']} "
       f"awaiting_payment={counts['awaiting_payment']} payment_review={counts['payment_review']} "
+      f"cancel_refund={counts['cancel_refund']} "
       f"todays_orders={counts['today_orders']}")
 PY
 }
@@ -612,6 +613,11 @@ on_exit() {
   exit "$status"
 }
 trap on_exit EXIT
+# A dropped connection (HUP), Ctrl+C (INT) or a kill (TERM) would otherwise end the script with status 0 in the
+# EXIT trap, skipping the rollback. Turn each into a failing exit so the rollback and admin restart still run.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 require_trusted_location() {
   local self dir p

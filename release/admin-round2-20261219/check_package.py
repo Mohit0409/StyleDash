@@ -165,7 +165,7 @@ admin_start() {
   admin_stopped=0
 }
 wait_code() { return 0; }
-post_checks() { note post_checks; [ -z "${CHECKS_FAIL:-}" ]; }
+post_checks() { note post_checks; [ -z "${CHECKS_SIGNAL:-}" ] || kill -"$CHECKS_SIGNAL" $$; [ -z "${CHECKS_FAIL:-}" ]; }
 '''
 
 
@@ -328,9 +328,12 @@ def check_flow(work: Path, base: dict[str, bytes]) -> None:
               and log[-1] == "admin_start", f"deploy: {label} is rolled back and the admin started again", out)
 
     def failures():
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(3) as pool:
             list(pool.map(failing, (("checks", "failed post-checks", {"CHECKS_FAIL": "1"}),
-                                    ("start", "a new admin that does not start", {"ADMIN_FAILS": "1"}))))
+                                    ("start", "a new admin that does not start", {"ADMIN_FAILS": "1"}),
+                                    ("hup", "a dropped connection (HUP) mid-deploy", {"CHECKS_SIGNAL": "HUP"}),
+                                    ("term", "a kill (TERM) mid-deploy", {"CHECKS_SIGNAL": "TERM"}),
+                                    ("int", "Ctrl+C (INT) mid-deploy", {"CHECKS_SIGNAL": "INT"}))))
 
     def change_replaced(paths):
         (paths["app"] / "admin/order_list.py").write_bytes(b"# changed by someone else\n")
