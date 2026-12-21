@@ -23,6 +23,7 @@ let orderView = (()=>{try{return localStorage.getItem(ORDER_VIEW_KEY)==='list'?'
 const expandedOrders = new Set(); // list rows opened to their full card
 // Phones only: these two panels start folded so the orders are near the top. Wider screens always show them.
 let orderFiltersOpen = false;
+let orderChipsOpen = false; // phones only: the quick-filter chips are folded behind a button
 let externalReportOpen = false;
 let currentShopProducts = [];
 let shopProductStores = [];
@@ -185,7 +186,7 @@ function orderHistoryMarkup(order){
   return `<details class="order-history"><summary>History${moved?' · previous address':''}</summary><ul>${rows.map(row=>`<li>${escapeText(row)}</li>`).join('')}</ul></details>`;
 }
 // One-tap filters. Each count is for all customer orders, so it matches the list the chip opens.
-const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
+const ORDER_QUICK_FILTERS=[['needs_tracking','Needs tracking ID'],['shipped','Shipped, not delivered'],['awaiting_payment','Awaiting payment'],['payment_review','Payment review'],['cancel_refund','Cancel / refund'],['to_confirm','To confirm'],['to_pack','To pack'],['cod_to_collect','COD to collect'],['gst_missing','GST missing'],['no_supplier_bill','No supplier bill']];
 const ORDER_DATE_RANGES=[['all','All dates'],['today','Today'],['yesterday','Yesterday'],['last7','Last 7 days'],['month','This month'],['custom','Custom']];
 function orderChipsMarkup(counts,active){
   const chips=ORDER_QUICK_FILTERS.filter(([key])=>key!=='no_supplier_bill'||counts?.[key]!==undefined).map(([key,label])=>`<button type="button" class="order-chip" data-action="order-quick" data-quick="${key}" aria-pressed="${active===key}">${escapeText(label)} <strong>${escapeText(counts?.[key]??0)}</strong></button>`);
@@ -200,12 +201,28 @@ function orderSummaryMarkup(meta,filters){
   const counts=meta.counts||{},summary=meta.summary||{};
   const tile=(label,value,data,pressed)=>`<button type="button" class="order-tile" ${data} aria-pressed="${pressed}"><strong>${escapeText(value)}</strong><span>${escapeText(label)}</span></button>`;
   const quick=(label,key,value=counts[key]??0)=>tile(label,value,`data-action="order-quick" data-quick="${key}"`,filters.quick===key);
-  return `<div class="order-summary" role="group" aria-label="Order summary">${tile("Today's orders",summary.today??0,'data-action="order-today"',filters.range==='today')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
+  return `<div class="order-summary" role="group" aria-label="Order summary">${quick("Today's orders",'today_orders',summary.today??0)}${quick('Payment review','payment_review')}${quick('Cancel / refund','cancel_refund')}${quick('To confirm','to_confirm')}${quick('To pack','to_pack')}${quick('Needs tracking ID','needs_tracking')}${quick('Out for delivery','shipped')}${quick('COD to collect','cod_to_collect',`₹${Number(summary.codTotal||0).toLocaleString('en-IN')}`)}</div>`;
 }
 // Whether a seller bill is uploaded for this order in Month-end Bills.
 function supplierBillBadge(state){
   if(state==='linked')return '<span class="status-badge tone-green">Bill linked</span>';
   return state==='missing'?'<span class="status-badge tone-slate">No bill</span>':'';
+}
+// Placed is when the order was created; the recorded history stands in for an older record without that.
+function orderPlacedTime(order){
+  return order.createdAt||(Array.isArray(order.statusHistory)?order.statusHistory:[]).find(item=>item?.status==='placed'&&item.timestamp)?.timestamp||'';
+}
+// Payment recorded after the order was created, such as a checkout paid a few minutes later.
+function orderPaidMarkup(order){
+  if(!['paid','refunded','partially_refunded','transferred'].includes(order.paymentStatus))return '';
+  // A COD order's recorded payment may be only the booking amount, and a payment made outside the website is
+  // stamped with when it was verified, so neither says when the customer paid.
+  if(order.paymentMethod==='cod'||order.externalPayment)return '';
+  const value=order.paymentVerifiedAt||order.paidAt,paid=parseStoredTime(value),placed=parseStoredTime(orderPlacedTime(order));
+  if(!paid||!placed||Math.floor(paid.getTime()/60000)<=Math.floor(placed.getTime()/60000))return '';
+  const p=istParts(paid),q=istParts(placed),sameDay=p.day===q.day&&p.month===q.month&&p.year===q.year;
+  const text=sameDay?`${p.hour}:${p.minute} ${p.dayPeriod.toLowerCase()}`:istDateTime(value);
+  return `<span class="muted order-paid" title="${escapeText(value)}">Paid ${escapeText(text)}</span>`;
 }
 // Where an order is, with the times its history recorded. A time is never guessed: a step the order has
 // passed without one (or the branch it did not take, Preparing or Packed) shows a dash.
@@ -216,12 +233,14 @@ function orderTimeline(order){
     // The first entry for a status is when it was reached; later notes repeat the current status.
     if(entry?.status&&entry.timestamp&&!times[entry.status]&&!String(entry.note||'').startsWith('Customer cancellation requested'))times[entry.status]=entry.timestamp;
   }
+  if(order.createdAt)times.placed=order.createdAt; // the same moment the card heading shows
   const current=TIMELINE_STEPS.findIndex(([key])=>key===order.status);
   const reached=TIMELINE_STEPS.reduce((last,[key],index)=>times[key]&&index>last?index:last,current);
   const steps=TIMELINE_STEPS.map(([key,label],index)=>({key,label,time:times[key]||'',
     state:key===order.status?'current':times[key]?'done':index<reached?'skipped':'upcoming'}));
   if(order.status!=='cancelled')return steps;
-  return [...steps.filter(step=>step.time),{key:'cancelled',label:'Cancelled',time:times.cancelled||order.cancelledAt||'',state:'cancelled'}];
+  // A cancelled order keeps Placed and the steps its history shows it reached.
+  return [...steps.filter(step=>step.key==='placed'||step.time),{key:'cancelled',label:'Cancelled',time:times.cancelled||order.cancelledAt||'',state:'cancelled'}];
 }
 function shortIstTime(value,now=new Date()){
   const date=parseStoredTime(value);
@@ -229,7 +248,20 @@ function shortIstTime(value,now=new Date()){
   const p=istParts(date),year=p.year===istParts(now).year?'':` ${p.year}`;
   return `${p.day} ${p.month}${year}, ${p.hour}:${p.minute} ${p.dayPeriod.toLowerCase()}`;
 }
+// A checkout that is not an order yet has no fulfilment steps: one line says what it is waiting for.
+function orderWaiting(order){
+  if(order.status==='payment_pending')return {label:'Awaiting payment',since:orderPlacedTime(order)};
+  if(order.status!=='payment_review_required')return null;
+  // Only a recorded review time is shown; when review started is never guessed.
+  const entry=(Array.isArray(order.statusHistory)?order.statusHistory:[]).find(item=>item?.status===order.status&&item.timestamp);
+  return {label:'Payment review required',since:entry?.timestamp||''};
+}
 function orderTimelineMarkup(order,now=new Date()){
+  const waiting=orderWaiting(order);
+  if(waiting){
+    const since=waiting.since?` · since <span title="${escapeText(waiting.since)}">${escapeText(shortIstTime(waiting.since,now))}</span>`:'';
+    return `<p class="order-waiting">${escapeText(waiting.label)}${since}</p>`;
+  }
   const steps=orderTimeline(order).map(step=>`<li class="step-${step.state}"${step.state==='current'?' aria-current="step"':''}><strong>${escapeText(step.label)}</strong><span${step.time?` title="${escapeText(step.time)}"`:''}>${step.time?escapeText(shortIstTime(step.time,now)):'—'}</span></li>`);
   return `<ol class="order-timeline" aria-label="Order progress">${steps.join('')}</ol>`;
 }
@@ -965,7 +997,7 @@ async function refundCancellationReasonFor(order){
   const codAdvance=order?.paymentMethod==='cod'&&order?.codAdvancePaid===true;
   const amount=Number(codAdvance?order?.codAdvanceAmount:order?.grandTotal||0);
   const paymentMethod=codAdvance?'COD booking':String(order?.paymentMethod||'online').toUpperCase();
-  const amountText=Number.isFinite(amount)?amount.toFixed(0):String(codAdvance?order?.codAdvanceAmount:order?.grandTotal||'');
+  const amountText=rupeesText(amount); // exact, the same figure as the summary above the form
   const values=await formDialog(`Refund ₹${amountText} and cancel order`,[
     noteField(moneySummaryLines(order,'razorpay')),
     {name:'reasonType',label:'Cancellation reason',type:'select',required:true,options},
@@ -1632,7 +1664,6 @@ byId('content').addEventListener('click', async event => {
     if(action==='download-gst-invoice'){await downloadTaxInvoice(button.dataset.id);status('GST tax invoice download started.');return;}
     if(action==='clear-order-filters'){orderFilters={...DEFAULT_ORDER_FILTERS};orderPage=1;byId('search').value='';await reloadOrders();return;}
     if(action==='order-quick'){await orderBarAction(button);return;}
-    if(action==='order-today'){await openOrderShortcut({range:orderFilters.range==='today'?'all':'today'});return;}
     if(action==='order-row'){setOrderExpanded(button.closest('.order-entry'),button.dataset.id,button.getAttribute('aria-expanded')!=='true');return;}
     if(action==='order-filters-toggle'||action==='external-report-toggle'){
       const panel=button.closest('.order-filters');
@@ -1830,7 +1861,7 @@ function isPaidOnlineOrder(order){return ['upi','card'].includes(String(order?.p
 function isRefundableCodAdvance(order){return order?.paymentMethod==='cod'&&order?.codAdvancePaid===true&&!['packed','out_for_delivery'].includes(order?.status)&&order?.paymentStatus!=='refunded';}
 function activeRefundRequest(order){return ['submitting','submitted','processing','uncertain'].includes(String(order?.refundRequest?.status||''));}
 function orderActions(order){
-  const transitions={payment_pending:['cancelled'],payment_review_required:['placed','cancelled'],placed:['confirmed','cancelled'],confirmed:['preparing','packed','cancelled'],preparing:['out_for_delivery','cancelled'],packed:['out_for_delivery','cancelled'],out_for_delivery:['delivered','cancelled']};
+  const transitions={payment_pending:['cancelled'],payment_review_required:['placed','cancelled'],placed:['confirmed','cancelled'],confirmed:['preparing','packed','cancelled'],preparing:['packed','out_for_delivery','cancelled'],packed:['out_for_delivery','cancelled'],out_for_delivery:['delivered','cancelled']};
   const actions=transitions[order.status]||[];
   if(order.externalPayment)return order.cancellationRequest?.status==='requested'||order.paymentStatus==='refunded'?[]:actions.filter(status=>status!=='cancelled');
   if(order.cancellationRequest?.status==='requested')return actions.filter(status=>status==='cancelled');
@@ -1840,11 +1871,37 @@ function orderActions(order){
     ? actions.filter(status=>status==='cancelled')
     : actions;
 }
+// The one next step for an order, used by both Cards and List; null when there is nothing to push forward.
+function primaryOrderAction(order){
+  if(['delivered','cancelled'].includes(order.status)||order.isPaymentTestOrder===true||order.fulfillmentRequired===false)return null;
+  if(order.cancellationRequest?.status==='requested'||['submitting','submitted','processing','uncertain','failed'].includes(String(order.refundRequest?.status||'')))return null;
+  const unverified=order.paymentMethod==='cashfree'&&!['paid','refunded','transferred'].includes(order.paymentStatus);
+  if(order.status==='payment_pending'){
+    if(order.paymentStatus==='pending'&&['external_pending','upi','card'].includes(order.paymentMethod))return {action:'manual-order-payment'};
+    return unverified?{action:'cashfree-payment-check'}:null;
+  }
+  if(order.status==='payment_review_required'&&unverified)return {action:'cashfree-payment-check'};
+  if(order.needsTracking)return {action:'save-tracking-id'};
+  const next=orderActions(order).find(status=>status!=='cancelled');
+  return next?{action:'order-status',value:next}:null;
+}
+// Moves that step to the front of the card's buttons and makes it the only highlighted one.
+function markPrimaryAction(card,order){
+  const bar=card.querySelector(':scope > .actions');
+  if(!bar)return;
+  bar.querySelectorAll(':scope > [data-action="order-status"]:not([data-value="cancelled"])').forEach(button=>{button.className='secondary';});
+  const wanted=primaryOrderAction(order);
+  const button=wanted&&bar.querySelector(`:scope > [data-action="${wanted.action}"]${wanted.value?`[data-value="${wanted.value}"]`:''}`);
+  if(!button)return;
+  button.className='success';
+  button.dataset.primary='';
+  bar.prepend(button);
+}
 function orderActionButton(order,next){
   if(next==='cancelled'&&(isPaidOnlineOrder(order)||isRefundableCodAdvance(order))){
     const refund=order.refundRequest||{};
     const amount=Number(isRefundableCodAdvance(order)?order.codAdvanceAmount:order.grandTotal||0);
-    const amountText=Number.isFinite(amount)?amount.toFixed(0):String(isRefundableCodAdvance(order)?order.codAdvanceAmount:order.grandTotal||'');
+    const amountText=rupeesText(amount);
     if(refund.status==='uncertain')return '<button class="secondary" disabled>Refund needs Razorpay review</button>';
     if(['submitting','submitted','processing'].includes(refund.status))return '<button class="secondary" disabled>Refund pending</button>';
     const retry=refund.status==='failed';
@@ -2070,7 +2127,7 @@ function cancellationRequestMarkup(order){const request=order.cancellationReques
 function refundRequestMarkup(order){
   const request=order.refundRequest;if(!request)return '';
   const amount=Number(request.amount||0)/100;
-  const amountText=Number.isFinite(amount)?amount.toFixed(0):'-';
+  const amountText=Number.isFinite(amount)?rupeesText(amount):'-';
   const provider=request.razorpayRefundId?` | Razorpay: ${escapeText(request.razorpayRefundId)}`:'';
   const messages={
     submitting:'Submitting full refund to Razorpay. Do not retry.',
@@ -2107,7 +2164,7 @@ function renderOrdersView(){
     const labelButton=labelSkipReason(order)?'':'<button class="secondary" data-action="print-label" data-id="'+escapeText(order.id)+'">Print Label</button>';
     const actions=paymentTest?'<p class="payment-test-note">Payment validation record only. Do not pack, dispatch, deliver, or adjust fashion inventory.</p>':`<div class="actions">${accountButton}${receiptButton}${taxButtons}${trackingButton}${labelButton}${collectButton}${lateFeeButton}${orderActions(order).map(next=>orderActionButton(order,next)).join('')}</div>`;
     const codAdvance=order.paymentMethod==='cod'&&Number(order.codAdvanceAmount||0)>0?`<div class="order-cancellation"><strong>COD advance</strong><span>Rs ${escapeText(order.codAdvanceAmount)} online ${order.codAdvancePaid===true?'paid':'pending'} | Rs ${escapeText(codDue)} due at delivery</span></div>`:'';
-    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(order.createdAt)}</span></div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong>${supplierBillBadge(order.supplierBill)}</div></div>${paymentTest?'':orderTimelineMarkup(order)}<div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
+    return `<article class="card order-card order-tone-${tone}">${paymentTest?'<div class="payment-test-banner"><strong>TEST</strong><strong>NO FULFILLMENT REQUIRED</strong></div>':''}<div class="order-heading"><div><small>Order reference</small><h3>${escapeText(order.id)}</h3><span class="muted">${orderTimeMarkup(orderPlacedTime(order))}</span>${orderPaidMarkup(order)}</div><div class="order-heading-status">${statusBadge(order.status)}<strong>₹${escapeText(order.grandTotal)}</strong>${supplierBillBadge(order.supplierBill)}</div></div>${paymentTest?'':orderTimelineMarkup(order)}<div class="order-customer"><div><small>Customer</small><strong>${escapeText(address.name||'-')}</strong>${phoneMarkup(address.phone)}${address.alternatePhone?phoneMarkup(address.alternatePhone,'Alt: '):''}${whatsAppContact(address.phone)}</div><div><small>Delivery address</small><strong>${escapeText(titleCaseAddress(address.street||'-'))}</strong><span>${escapeText([titleCaseAddress(address.city),titleCaseAddress(address.state),address.pincode].filter(Boolean).join(', '))}</span></div><div><small>Payment</small>${statusBadge(order.paymentStatus)}<span>${escapeText(order.paymentDisplayLabel||String(order.paymentMethod||'').toUpperCase())}</span>${order.paymentCollectionMethod?`<span>${escapeText(order.paymentCollectionMethod==='upi_at_delivery'?'UPI at delivery':'Cash')} · ${istTime(order.paymentCollectedAt)}</span>`:''}</div></div><div class="order-items"><h4>Products</h4>${(order.items||[]).map(orderItemMarkup).join('')||'<p class="muted">No item details recorded.</p>'}</div>${orderGstMarkup(order)}${codAdvance}${tryHomeSummary}${cancellation}${trackingSummary}${actions}</article>`;
   }).join('');
   byId('content').innerHTML=`<h2>Recent orders</h2>${filters}<div class="grid">${cards||'<p>No orders match the selected filters.</p>'}</div>${orderPagerMarkup()}`;
   const createButton=document.createElement('button');createButton.className='success';createButton.dataset.action='create-manual-order';createButton.textContent='Create Manual Order';
@@ -2160,6 +2217,7 @@ function renderOrdersView(){
   syncBulkSelectionUi('orders');
   byId('content').querySelector('h2').insertAdjacentHTML('afterend',orderSummaryMarkup(orderMeta,orderFilters));
   if(currentExternalPaymentReport)renderExternalPaymentReport(currentExternalPaymentReport);
+  byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(order)markPrimaryAction(card,order);});
   byId('content').querySelectorAll('.order-card').forEach(groupDestructiveActions);
   if(orderView==='list')byId('content').querySelectorAll('.order-card').forEach(card=>{const order=filtered.find(item=>item.id===card.querySelector('h3')?.textContent);if(order)addOrderRow(card,order);});
   drawOrderPins();
@@ -2167,19 +2225,20 @@ function renderOrdersView(){
 // Quick filters and the view switch sit in the pinned bar with the search, so they stay in reach while scrolling.
 function drawOrderPins(){
   const pins=byId('order-pins');
-  const swiped=pins.querySelector('.order-chips')?.scrollLeft||0; // a swiped row stays where it was
-  pins.innerHTML=orderChipsMarkup(orderMeta.counts,orderFilters.quick)+orderViewMarkup(orderView);
+  const chosen=ORDER_QUICK_FILTERS.some(([key])=>key===orderFilters.quick)?1:0;
+  pins.innerHTML=`<button type="button" class="secondary chips-toggle" data-action="order-chips-toggle" aria-expanded="${orderChipsOpen}">Filters${chosen?` (${chosen})`:''}</button>`+orderChipsMarkup(orderMeta.counts,orderFilters.quick)+orderViewMarkup(orderView);
+  pins.classList.toggle('folded',!orderChipsOpen);
   pins.hidden=false;
-  pins.querySelector('.order-chips').scrollLeft=swiped;
 }
 function hideOrderPins(){const pins=byId('order-pins');pins.hidden=true;pins.innerHTML='';}
 async function orderBarAction(button){
   const {action,quick,view}=button.dataset;
-  if(action==='order-quick')await openOrderShortcut({quick:orderFilters.quick===quick?'':quick});
+  if(action==='order-quick'){orderChipsOpen=false;await openOrderShortcut({quick:orderFilters.quick===quick?'':quick});}
   if(action==='order-view'){orderView=view==='list'?'list':'cards';try{localStorage.setItem(ORDER_VIEW_KEY,orderView);}catch{}renderOrdersView();}
 }
 byId('order-pins').addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]'); if(!button)return;
+  if(button.dataset.action==='order-chips-toggle'){orderChipsOpen=!orderChipsOpen;drawOrderPins();return;}
   button.disabled=true; error(''); status('');
   try{
     await orderBarAction(button);
@@ -2201,13 +2260,6 @@ function groupDestructiveActions(card){
   menu.querySelector('div').append(...risky);
   bar.appendChild(menu);
 }
-// The step most likely to be wanted next, copied from the card so it does exactly what the card's button does.
-function primaryOrderButton(card,order){
-  const pick=selector=>card.querySelector(`:scope > .actions > ${selector}`);
-  return (order.needsTracking?pick('[data-action="save-tracking-id"]'):null)
-    ||pick('[data-action="order-status"]:not([data-value="cancelled"])')||pick('[data-action="manual-order-payment"]')
-    ||pick('[data-action="cashfree-payment-check"]')||pick('[data-action="mark-cod-paid"]');
-}
 // A compact row above the card; the card stays hidden until the row is tapped.
 function addOrderRow(card,order){
   const entry=document.createElement('div');
@@ -2218,10 +2270,10 @@ function addOrderRow(card,order){
   const open=expandedOrders.has(order.id);
   const test=order.isPaymentTestOrder===true||order.fulfillmentRequired===false;
   const tracking=order.trackingId?`<span class="order-row-tracking">${escapeText(order.trackingId)}</span>`:order.needsTracking?'<span class="status-badge tone-rose">Missing</span>':'';
-  row.innerHTML=`<button type="button" class="order-row-main" data-action="order-row" data-id="${escapeText(order.id)}" aria-expanded="${open}"><strong class="order-row-ref">${escapeText(order.id)}</strong><span class="order-row-date">${escapeText(istDateTime(order.createdAt))}</span><span class="order-row-customer">${escapeText(order.address?.name||'-')}</span><strong class="order-row-amount">₹${escapeText(order.grandTotal)}</strong></button><span class="order-row-badges">${test?'<span class="status-badge tone-slate">TEST</span>':''}${statusBadge(order.status)}${statusBadge(order.paymentStatus)}${tracking}</span><div class="order-row-next"></div>`;
+  row.innerHTML=`<button type="button" class="order-row-main" data-action="order-row" data-id="${escapeText(order.id)}" aria-expanded="${open}"><strong class="order-row-ref">${escapeText(order.id)}</strong><span class="order-row-date">${escapeText(istDateTime(orderPlacedTime(order)))}</span><span class="order-row-customer">${escapeText(order.address?.name||'-')}</span><strong class="order-row-amount">₹${escapeText(order.grandTotal)}</strong></button><span class="order-row-badges">${test?'<span class="status-badge tone-slate">TEST</span>':''}${statusBadge(order.status)}${statusBadge(order.paymentStatus)}${tracking}</span><div class="order-row-next"></div>`;
   const select=card.querySelector(':scope > .bulk-select');
   if(select)row.prepend(select);
-  const next=primaryOrderButton(card,order);
+  const next=card.querySelector(':scope > .actions > [data-primary]'); // a copy, so it does exactly what the card's does
   const slot=row.querySelector('.order-row-next');
   if(next)slot.append(next.cloneNode(true));
   else if(order.cancellationRequest?.status==='requested')slot.innerHTML='<span class="order-row-alert">Cancellation requested</span>';

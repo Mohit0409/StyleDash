@@ -17,7 +17,7 @@ const phoneStart = script.indexOf('function normalizeWhatsAppPhone(');
 const phoneEnd = script.indexOf('function whatsAppContact(');
 const reasonsLine = script.split('\n').find(line => line.startsWith('const KEEP_ORDER_REASONS='));
 const actionsStart = script.indexOf('function orderActionLabel(');
-const actionsEnd = script.indexOf('function orderActionButton(');
+const actionsEnd = script.indexOf('function statusTone(');
 vm.runInNewContext([escapeLine, reasonsLine, script.slice(actionsStart, actionsEnd), script.slice(phoneStart, phoneEnd), script.slice(start, end)].join('\n'), context);
 const value = expression => vm.runInContext(expression, context);
 
@@ -191,6 +191,74 @@ test('timeline uses only recorded times and marks the current step', () => {
   assert.deepEqual(cancelled.map(s => [s.key, s.time]), [['placed', at(10)], ['confirmed', at(11)], ['cancelled', at(14)]]);
 });
 
+test('a checkout shows one waiting line instead of fulfilment steps', () => {
+  const now = new Date('2026-12-19T00:00:00Z');
+  const pending = context.orderTimelineMarkup({ status: 'payment_pending', createdAt: '2026-12-18T04:52:00Z' }, now);
+  assert.match(pending, /^<p class="order-waiting">Awaiting payment · since <span[^>]*>18 Dec, 10:22 am</);
+  assert.doesNotMatch(pending, /order-timeline/);
+  const review = context.orderTimelineMarkup({ status: 'payment_review_required', createdAt: '2026-12-18T04:52:00Z',
+    statusHistory: [{ status: 'payment_pending', timestamp: '2026-12-18T04:52:00Z' },
+      { status: 'payment_review_required', timestamp: '2026-12-18T04:56:00Z' }] }, now);
+  assert.match(review, /Payment review required · since <span[^>]*>18 Dec, 10:26 am</);
+  const unknown = context.orderTimelineMarkup({ status: 'payment_review_required', createdAt: '2026-12-18T04:52:00Z' }, now);
+  assert.equal(unknown, '<p class="order-waiting">Payment review required</p>', 'no recorded review time, no "since"');
+});
+
+test('a cancelled order keeps Placed even without history', () => {
+  const steps = structuredClone(context.orderTimeline({ status: 'cancelled', cancelledAt: '2026-12-14T04:00:00Z' }));
+  assert.deepEqual(steps.map(s => [s.key, s.time]), [['placed', ''], ['cancelled', '2026-12-14T04:00:00Z']]);
+});
+
+test('the heading and Placed show the same creation time, with Paid on its own line', () => {
+  const order = { status: 'placed', paymentStatus: 'paid', createdAt: '2026-12-18T04:52:00Z',
+    paymentVerifiedAt: '2026-12-18T04:56:10Z', statusHistory: [{ status: 'placed', timestamp: '2026-12-18T04:56:10Z' }] };
+  assert.equal(context.orderTimeline(order)[0].time, order.createdAt);
+  assert.match(context.orderPaidMarkup(order), />Paid 10:26 am</);
+  assert.match(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-19T04:56:00Z' }), />Paid 19 Dec 2026, 10:26 am</);
+  assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-18T04:52:40Z' }), '', 'same minute');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: '2026-12-17T04:00:00Z' }), '', 'payment moved from an earlier order');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentStatus: 'pending' }), '', 'a COD booking payment is not "Paid"');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentMethod: 'cod' }), '', 'a COD booking time is not when the balance was paid');
+  assert.equal(context.orderPaidMarkup({ ...order, externalPayment: { amountPaise: 100 } }), '', 'outside payment is stamped with the verification time');
+  assert.equal(context.orderPaidMarkup({ ...order, paymentVerifiedAt: undefined }), '', 'never guessed');
+  const legacy = { status: 'placed', statusHistory: order.statusHistory };
+  assert.equal(context.orderPlacedTime(legacy), '2026-12-18T04:56:10Z');
+});
+
+test('one primary step per order, the same for cards and list', () => {
+  const step = extra => {
+    const found = context.primaryOrderAction(confirmed(extra));
+    return found ? [found.action, found.value].filter(Boolean).join(' ') : null;
+  };
+  assert.equal(step({ status: 'payment_pending', paymentMethod: 'cashfree' }), 'cashfree-payment-check');
+  assert.equal(step({ status: 'payment_pending', paymentMethod: 'external_pending' }), 'manual-order-payment');
+  assert.equal(step({ status: 'payment_review_required', paymentMethod: 'cashfree', paymentStatus: 'paid' }), 'order-status placed');
+  assert.equal(step({ status: 'payment_review_required', paymentMethod: 'cashfree' }), 'cashfree-payment-check');
+  assert.equal(step({ status: 'placed' }), 'order-status confirmed');
+  assert.equal(step({ status: 'confirmed' }), 'order-status preparing');
+  assert.equal(step({ status: 'preparing' }), 'order-status packed');
+  assert.equal(step({ status: 'packed', deliveryMethod: 'standard' }), 'order-status out_for_delivery', 'local');
+  assert.equal(step({ status: 'packed', deliveryMethod: 'outstation', needsTracking: true }), 'save-tracking-id');
+  assert.equal(step({ status: 'packed', deliveryMethod: 'outstation', trackingId: 'D1' }), 'order-status out_for_delivery');
+  assert.equal(step({ status: 'out_for_delivery' }), 'order-status delivered');
+  assert.equal(step({ status: 'out_for_delivery', needsTracking: true }), 'save-tracking-id');
+  assert.equal(step({ status: 'delivered' }), null, 'even with COD still to collect');
+  assert.equal(step({ status: 'cancelled' }), null);
+  assert.equal(step({ cancellationRequest: { status: 'requested' } }), null);
+  assert.equal(step({ status: 'packed', needsTracking: true, cancellationRequest: { status: 'requested' } }), null);
+  assert.equal(step({ refundRequest: { status: 'processing' } }), null);
+  assert.equal(step({ paymentStatus: 'refunded' }), null);
+  assert.equal(step({ isPaymentTestOrder: true }), null);
+  assert.deepEqual([...context.orderActions(confirmed({ status: 'preparing' }))], ['packed', 'out_for_delivery', 'cancelled']);
+  assert.equal(context.bulkSkipReason(confirmed({ status: 'preparing' }), 'packed'), '');
+});
+
+test('the refund button shows the exact amount, not whole rupees', () => {
+  const paid = confirmed({ paymentMethod: 'upi', paymentStatus: 'paid', grandTotal: 649.5 });
+  assert.match(context.orderActionButton(paid, 'cancelled'), /Refund ₹649\.50 &amp; Cancel</);
+  assert.match(context.orderActionButton({ ...paid, grandTotal: 649 }, 'cancelled'), /Refund ₹649 &amp; Cancel</);
+});
+
 test('labels skip orders that must not ship and print the COD balance', () => {
   const order = (extra = {}) => ({ id: 'SD-20261218-A1B2C3', status: 'packed', paymentMethod: 'cod', paymentStatus: 'pending',
     grandTotal: 649, codAmountDue: 599, address: { name: 'Asha', phone: '9876543210', street: '12 MG road', city: 'neemuch', pincode: '458441' }, ...extra });
@@ -215,4 +283,10 @@ test('QR code is made only for text that fits it', () => {
 test('steps before the current one are never shown as still to come', () => {
   const steps = structuredClone(context.orderTimeline({ status: 'out_for_delivery', statusHistory: [{ status: 'placed', timestamp: '2026-12-10T04:00:00Z' }] }));
   assert.deepEqual(steps.map(s => s.state), ['done', 'skipped', 'skipped', 'skipped', 'current', 'upcoming']);
+});
+
+test('the Cancel / refund chip and tile exist and open the same list', () => {
+  const html = context.orderSummaryMarkup({ counts: { cancel_refund: 2 }, summary: {} }, { quick: 'cancel_refund' });
+  assert.match(html, /data-quick="cancel_refund" aria-pressed="true"><strong>2<\/strong><span>Cancel \/ refund</);
+  assert.match(context.orderChipsMarkup({ cancel_refund: 2 }, ''), /data-quick="cancel_refund"[^>]*>Cancel \/ refund <strong>2</);
 });

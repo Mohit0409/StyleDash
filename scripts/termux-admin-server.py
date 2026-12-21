@@ -1981,7 +1981,7 @@ class AdminApplication:
             "payment_review_required": {"placed", "cancelled"},
             "placed": {"confirmed", "cancelled"},
             "confirmed": {"preparing", "packed", "cancelled"},
-            "preparing": {"out_for_delivery", "cancelled"},
+            "preparing": {"packed", "out_for_delivery", "cancelled"},
             "packed": {"out_for_delivery", "cancelled"},
             "out_for_delivery": {"delivered", "cancelled"},
             "delivered": set(),
