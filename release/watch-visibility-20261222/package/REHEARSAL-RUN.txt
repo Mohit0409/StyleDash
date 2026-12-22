@@ -1,0 +1,43 @@
+PASS  sandbox: 98 files held, 1 stand-in(s) for live bytes that are not in the repository: ['server/styledash_security.py']
+PASS  package: SHA256SUMS match the files
+PASS  package: WATCHIDS_DEPLOY.sh parses and has Unix line endings
+PASS  package: WATCHIDS_PREFLIGHT_READONLY.sh parses and has Unix line endings
+PASS  package: the scripts and the runbook pin this payload and this preflight
+PASS  package: the payload holds exactly the 8 built files
+PASS  package: the branch has no later change to the released sources
+PASS  package: files carry no NUL byte
+PASS  post-checks: sandbox database has the new columns
+PASS  post-checks: all 17 pass against the new admin service and the shop stand-in
+PASS  post-checks: a different served admin.js fails and is named
+PASS  post-checks: a shop that did not restart fails
+PASS  post-checks: a blank barcode in the public product list fails
+PASS  post-checks: a short Merchant feed fails
+PASS  post-checks: a served private data file fails
+PASS  preflight: passes on the unchanged sandbox, with the payload
+PASS  post-checks: a database without the schema marker fails
+PASS  deploy: a clean run passes
+PASS  deploy: all 8 released files and the new manifest are in place
+PASS  deploy: nothing else in the app folder changed
+PASS  deploy: backup, admin stop, public restart, admin start, checks in order; no other unit is stopped or restarted
+PASS  deploy: the database change was tried on the backup copy for both servers and printed counts only
+PASS  deploy: the live database gained the two columns when the new shop code started
+PASS  rollback: a wrong phrase changes nothing
+PASS  preflight: fails when a live file drifted
+PASS  rollback: refused when a released file changed later
+PASS  rollback: refused when a later release is live
+PASS  rollback: restores the old files and manifest
+PASS  rollback: the shop restarted on the old code, which runs on the database that kept the two columns
+PASS  deploy: a new shop that does not start is rolled back, the shop and the admin run the old code again
+PASS  deploy: failed post-checks is rolled back, the shop and the admin run the old code again
+PASS  deploy: a new admin that does not start is rolled back, the shop and the admin run the old code again
+PASS  deploy: a dropped connection (HUP) mid-deploy is rolled back, the shop and the admin run the old code again
+PASS  deploy: Ctrl+C (INT) mid-deploy is rolled back, the shop and the admin run the old code again
+PASS  deploy: a kill (TERM) mid-deploy is rolled back, the shop and the admin run the old code again
+PASS  deploy: a wrong approval phrase stops it with nothing changed
+PASS  deploy: a changed live module stops it with nothing changed
+PASS  deploy: a changed payload stops it with nothing changed
+PASS  deploy: an unknown live manifest stops it with nothing changed
+PASS  deploy: a changed live seo_catalog.py stops it with nothing changed
+PASS  deploy: a failed backup stops it with nothing changed
+PASS  deploy: a backup that already has a new column stops it with nothing changed
+RESULT 42/42 passed

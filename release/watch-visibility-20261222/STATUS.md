@@ -32,3 +32,10 @@ ids as the live feed (0 only-live, 0 only-rebuilt).
 - Do not fill mpn values from mpn-dry-run.csv until mj accepts that seller-typed codes count as evidence (owner decision 20 Nov).
 - Task 4 scope (above), and whether non-watch products need the same title rule.
 - Deploy: admin.js/serve files need the usual hash-gated package; migration 13 needs a DB backup first.
+
+## Deploy package (built 2026-12-23, uncommitted): `package/dist/`
+Start with `package/dist/RUNBOOK.md`; what was and was not rehearsed: `package/REHEARSAL.md`.
+Pinned on the live manifest after the 21 Dec admin release (`c7608aab4be9...`, rebuilt offline; hash equals the one recorded then).
+Payload `7b0ceba5...`, deploy `00d10d08...`, preflight `a3f29ca7...`, runbook `a851fd15...`, new manifest `349276be...`.
+8 files replaced, both services restart, two nullable columns added (tried first on a copy of the fresh backup).
+Rehearsed offline end to end with stand-ins (42/42, `package/REHEARSAL.md`); runbook now `f96c1fa9...`. NOT reviewed, NOT run on the server.

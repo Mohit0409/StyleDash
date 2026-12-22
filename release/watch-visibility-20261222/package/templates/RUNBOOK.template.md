@@ -1,0 +1,95 @@
+# Runbook: barcode and model number for products, cleaner watch titles (V4Y-WATCHIDS-20261222)
+
+For the owner, who runs the root steps on the server. **Nothing here has been run on production.** The deploy script asks for an exact phrase that only the owner types.
+
+**BOTH services restart** (the shop for about a minute, then the admin). Customers may see a short error during that minute. The Cloudflare tunnel follows the shop service.
+
+## Read this first
+- **Not independently reviewed.** No Tester and no Security review has been done on this release. The deploy script was derived from the reviewed 21 December admin script, and the deploy and rollback flow was rehearsed offline against a copy of the live layout with stand-ins for systemctl and the backup (42 checks, all passed; see `package/REHEARSAL.md`). It has not run on the server. Get the reviews first if you follow the usual rule for database changes.
+- **Built on the live files after the 21 December admin release** (integrity manifest `c7608aab…`, rebuilt offline from the 19 December manifest plus that release's five files; its hash matches the one recorded after that deploy). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
+- **One database change:** two empty columns, `gtin` and `mpn`, are added to the product table. They are tried first on a copy of the fresh backup. No order, invoice, price or product value is edited. A rollback restores code only; the two columns stay and the old code ignores them.
+- **Google Merchant Center is not told anything by the deploy.** The feed only starts carrying a barcode or model number after you save one on a product.
+
+## What changes
+| Where | Change |
+|---|---|
+| Admin, each product card | New button **Barcode / model**: you type the barcode (8, 12, 13 or 14 digits, checked) and the model number from the box. Blank clears it. A wrong barcode is refused. |
+| Shop, Google feed and product pages | A saved barcode appears as `g:gtin` and in the product data for Google; a saved model number as `g:mpn`. Nothing is sent for a product without them. |
+| Shop, Google feed titles of watches | "Default", "One Size", "As shown", "As pictured", "Standard", "Free", "Not specified" and "M" are no longer added to a watch title. Other products are unchanged. |
+| Shop, watch names | 92 more watches get a clean Google title (135 in all). Each is guarded by the product's name, brand, description and colours: if the shop edits one of those the old title is used again. Page titles of those watches change too. |
+| Integrity manifest | 8 rows updated. |
+| Orders, payments, customers, prices, credentials, backup setup | Not touched. A fresh backup is taken first. |
+
+## Before you start
+0. **The deploy takes its own backup and stops if it fails.** It needs the 4 TB drive mounted and your Windows PC (192.168.1.3) on and awake.
+1. `ssh vibe4you-prod "mountpoint /mnt/vibe4you-external-backup; systemctl show vibe4you-backup.service -p ActiveState --value"` prints `... is a mountpoint` and `inactive`.
+2. Quiet time, nothing else being deployed. Close admin tabs that have unsaved typing.
+
+## Deploy (about 20 to 30 minutes, mostly the fresh backup)
+**A. On your PC** (PowerShell):
+```
+cd C:\movieXsuggestion\MyProject\StyleDash\.worktrees\watch-visibility-20261222\release\watch-visibility-20261222\package\dist
+ssh vibe4you-prod "mkdir -p ~/watchids"
+scp WATCHIDS_PAYLOAD_20261222.zip WATCHIDS_DEPLOY.sh WATCHIDS_PREFLIGHT_READONLY.sh vibe4you-prod:watchids/
+```
+**B. On the server, in a root shell.** Run one line at a time:
+```
+ssh -t vibe4you-prod
+sudo -i
+tmux
+mkdir -m 0700 /root/watchids            # "File exists": stop. Move the old folder away (mv /root/watchids /root/watchids.old) and run this line again
+cd /root/watchids
+cp /home/vibeadmin/watchids/WATCHIDS_PAYLOAD_20261222.zip /home/vibeadmin/watchids/WATCHIDS_DEPLOY.sh /home/vibeadmin/watchids/WATCHIDS_PREFLIGHT_READONLY.sh /root/watchids/
+ls -A                                   # exactly those three names and nothing else, otherwise stop
+sha256sum WATCHIDS_PAYLOAD_20261222.zip WATCHIDS_DEPLOY.sh WATCHIDS_PREFLIGHT_READONLY.sh
+#   compare all three with the Files table ON YOUR PC; any difference: stop
+chmod 0700 WATCHIDS_DEPLOY.sh WATCHIDS_PREFLIGHT_READONLY.sh
+./WATCHIDS_PREFLIGHT_READONLY.sh /root/watchids/WATCHIDS_PAYLOAD_20261222.zip     # last line: PREFLIGHT_RESULT pass=N fail=0 skip=0
+```
+The preflight only reads. **Any `FAIL`: stop and keep the output.** If the connection drops: `ssh -t vibe4you-prod`, `sudo -i`, `tmux attach`.
+
+**C. Deploy** (same root shell). You type the phrase yourself; do not press Ctrl+C:
+```
+./WATCHIDS_DEPLOY.sh --deploy /root/watchids/WATCHIDS_PAYLOAD_20261222.zip
+#   prompt:  Type RELEASE APPROVED @@PAYLOAD_SHA256@@ to continue:
+```
+After the fresh backup it tries the new code on a copy of that backup and prints two lines `WATCHIDS_MIGRATION_CHECK=OK role=server ...` and `role=admin ...` with product counts. Nothing live has been stopped or changed at that point.
+
+Success line: `WATCHIDS_DEPLOYMENT=PASS ... rollback_snapshot=... records_lost=no ...`. **Write down `rollback_snapshot=`.** A few `curl: (7)` lines during the restart are normal.
+
+Any other ending: stop and keep the output.
+- `WATCHIDS_AUTO_ROLLBACK=PASS`: the code was put back.
+- A known false alarm: the data guard can report a lost `customer_auth_identities` record when a customer signed in or out during the deploy.
+
+**D. Check** (same root shell):
+```
+systemctl is-active vibe4you-production-admin vibe4you-production-public vibe4you-cloudflared     # active x3
+cd /opt/vibe4you-production && sha256sum --quiet -c .migration/artifact-files-remediated.sha256      # no output = all files verify
+```
+
+## Browser check (admin)
+Close old admin tabs, open a new one and sign in.
+1. Shop products: every card has a **Barcode / model** button.
+2. On ONE product whose box you hold, type the barcode and model, save. The card shows "Model ... | Barcode ...".
+3. Try a barcode with one digit changed: it must be refused.
+4. Open the product page (view source, search for `gtin`) and the feed `https://vibe4you.in/google-merchant-feed.xml` (search for `g:gtin`): the value appears for that product only.
+5. Clear both values on a test product: they disappear everywhere.
+6. Do not fill barcodes or model numbers from the list in the reports until you have checked each against the box.
+
+## If something is wrong
+```
+cd /root/watchids && ./WATCHIDS_DEPLOY.sh --rollback <rollback_snapshot path from step C>
+#   prompt: Type ROLLBACK WATCHIDS RELEASE to continue:
+```
+It refuses, changing nothing, if a later release has been deployed. Success line: `WATCHIDS_ROLLBACK=PASS ...`. Barcodes and model numbers you saved stay in the database and are used again if the release is redeployed.
+
+**If the connection or power drops in the middle of a deploy** and a page does not load, run nothing else: `--rollback` refuses a half-finished install. Keep the output and the newest folder in `/var/backups/vibe4you-production/release-snapshots/`.
+
+## Files
+| File | SHA-256 |
+|---|---|
+| WATCHIDS_PAYLOAD_20261222.zip | `@@PAYLOAD_SHA256@@` |
+| WATCHIDS_DEPLOY.sh | `@@DEPLOY_SHA256@@` |
+| WATCHIDS_PREFLIGHT_READONLY.sh | `@@PREFLIGHT_SHA256@@` |
+
+How it was made: the scripts are the 21 December admin release scripts with exact-match edits (public restart, the database column step tried on a backup copy, new post-checks), see `derive_templates.py`. Source commit `4c79a03`.
