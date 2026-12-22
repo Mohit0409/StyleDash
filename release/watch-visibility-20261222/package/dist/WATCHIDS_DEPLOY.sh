@@ -3,7 +3,8 @@
 # Derived by exact-match edits from the 21 December admin release script (WATCHIDS). Installs on top of that release.
 # Replaces 8 files with their manifest rows: public serve.py, seo_catalog.py, styledash_shops.py and watch_seo_titles.json;
 # admin serve.py, styledash_shops.py, admin.js and the admin page. Nothing is added.
-# BOTH services restart: public first, then admin. The tunnel restarts with the public service.
+# BOTH services restart: public first, then admin. The tunnel restarts with the public service and is also started explicitly
+# afterwards (r2), so a rollback after a crashed public service cannot leave the tunnel down.
 # Starting the new code adds two empty columns to the product table (gtin, mpn) and records schema marker 13. The change is
 # first tried on a COPY of the fresh backup with the new code of both services. No order, invoice, price or product value
 # is edited by the deploy. A rollback restores code only: the two columns stay (the old code ignores them).
@@ -164,12 +165,38 @@ admin_start() {
   admin_stopped=0
 }
 # The public service must be restarted to load the new code (customers wait a few seconds).
+# WATCHIDS r2: the tunnel unit follows the public service, but starting a STOPPED or FAILED public service does NOT start the
+# tunnel again (the 16 December manual-link attempts left it down; its r3 added this step). So after the public service is
+# healthy the tunnel is started explicitly (idempotent) and must stay active for three checks in a row. This also covers the
+# automatic rollback after a public service that crashed on the new code.
+tunnel_steady() {
+  local attempt streak=0
+  for attempt in $(seq 1 30); do
+    if systemctl is-active --quiet "$TUNNEL_UNIT"; then
+      streak=$((streak + 1))
+      [ "$streak" -ge 3 ] && return 0
+    else
+      streak=0
+    fi
+    sleep 1
+  done
+  return 1
+}
+tunnel_start() {
+  systemctl start "$TUNNEL_UNIT" || { printf 'TUNNEL_START_FAILED: systemctl start %s
+' "$TUNNEL_UNIT" >&2; return 1; }
+  tunnel_steady || { printf 'TUNNEL_START_FAILED: %s did not stay active
+' "$TUNNEL_UNIT" >&2; return 1; }
+}
 public_restart() {
   systemctl restart "$PUBLIC_UNIT" || return 1
   systemctl is-active --quiet "$PUBLIC_UNIT" || return 1
   local attempt
   for attempt in 1 2 3; do  # up to about 90 seconds for the storefront to load its catalogue
-    wait_code 200 -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/api/health && return 0
+    if wait_code 200 -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/api/health; then
+      tunnel_start
+      return $?
+    fi
     systemctl is-active --quiet "$PUBLIC_UNIT" || return 1
   done
   return 1
@@ -678,7 +705,7 @@ post_checks() {
   pc 9 "public site exposed /admin (expected 404)" wait_code 404 -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/admin || return 1
   pc 10 "public site exposed the barcode route (expected 404)" wait_code 404 -X PATCH -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' --data '{}' http://127.0.0.1:8080/api/admin/shop-products/check/identifiers || return 1
   pc 11 "the public service is not active" systemctl is-active --quiet "$PUBLIC_UNIT" || return 1
-  pc 12 "the tunnel is not active" systemctl is-active --quiet "$TUNNEL_UNIT" || return 1
+  pc 12 "the tunnel is not active, or did not stay active for three checks" tunnel_steady || return 1
   pc 13 "the public service did not restart onto the new code" not_same_pid "$PUBLIC_UNIT" "$public_pid_before" || return 1
   pc 14 "the product table lacks the new columns or the schema marker" db_has_identifier_columns || return 1
   pc 15 "the public product list did not answer, or carries a blank barcode or model number" public_json_has_no_blank_identifiers || return 1
@@ -711,6 +738,7 @@ verify_restored_snapshot() {
   (cd "$APP_ROOT" && sha256sum --quiet -c "$MANIFEST") || return 1
   systemctl is-active --quiet "$ADMIN_UNIT" || return 1
   systemctl is-active --quiet "$PUBLIC_UNIT" || return 1
+  tunnel_steady || return 1
   wait_code 401 http://127.0.0.1:8081/api/admin/me || return 1
   wait_code 200 -H 'Host: vibe4you.in' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/api/health || return 1
 }

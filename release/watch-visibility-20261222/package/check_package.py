@@ -45,7 +45,7 @@ BASE = HERE / "base"
 BASH = shutil.which("bash") or "bash"
 PY = Path(sys.executable).as_posix()
 results: list[bool] = []
-ALL_PARTS = ("files", "preflight", "post", "clean", "failures", "refused")
+ALL_PARTS = ("files", "preflight", "post", "tunnel", "clean", "failures", "refused")
 PARTS = set(sys.argv[1:]) or set(ALL_PARTS)
 FILES = BUILD.load()[0]
 sha = BUILD.sha
@@ -531,13 +531,14 @@ def check_post_checks(work: Path, base: dict[str, bytes], standing: dict[str, st
         check(migrate.returncode == 0 and {"gtin", "mpn"} <= columns(paths["data"]), "post-checks: sandbox database has the new columns", migrate.stderr)
         stubs = ('\nexport PATH="$PATH:/mingw64/bin"\n'
                  f'ss() {{ printf "State R S Local Peer\\nLISTEN 0 5 127.0.0.1:{admin_port} 0.0.0.0:*\\n"; }}\n'
-                 'systemctl() { case "$1" in show) echo "${PID_NOW:-999}" ;; *) return 0 ;; esac; }\n'
+                 'systemctl() { case "$1" in show) echo "${PID_NOW:-999}" ;; is-active) case "$*" in *cloudflared*) [ -z "${TUNNEL_DOWN:-}" ] ;; *) return 0 ;; esac ;; *) return 0 ;; esac; }\n'
+                 'sleep() { :; }\n'
                  'python3() { "' + PY + '" "$@"; }\n'
                  'public_pid_before=111\ntunnel_pid_before=222\n')
         script = sandbox_script(paths, "0" * 64, "1" * 64, stubs, standing, base)
         script = script.replace("127.0.0.1:8081", f"127.0.0.1:{admin_port}").replace(":8081$", f":{admin_port}$")
         script = script.replace("127.0.0.1:8080", f"127.0.0.1:{public.server_address[1]}")
-        script = script.replace("seq 1 30", "seq 1 2")
+        script = script.replace("  for attempt in $(seq 1 30); do\n    code=", "  for attempt in $(seq 1 2); do\n    code=")
         tail = "\npost_checks && echo CHECKS_OK\n"
 
         def run(text: str = script, **env: str):
@@ -546,6 +547,8 @@ def check_post_checks(work: Path, base: dict[str, bytes], standing: dict[str, st
         done = run()
         check("CHECKS_OK" in done.stdout, "post-checks: all 17 pass against the new admin service and the shop stand-in", done.stdout + done.stderr)
         wrong = script.replace(new["admin/admin/admin.js"], "f" * 64)
+        done = run(TUNNEL_DOWN="1")
+        check("CHECKS_OK" not in done.stdout and "WATCHIDS_POSTCHECK_FAILED 12" in done.stderr, "post-checks: a tunnel that is not active fails", done.stderr)
         done = run(wrong)
         check("CHECKS_OK" not in done.stdout and "WATCHIDS_POSTCHECK_FAILED 5" in done.stderr, "post-checks: a different served admin.js fails and is named", done.stderr)
         done = run(PID_NOW="111")
@@ -577,6 +580,57 @@ def check_post_checks(work: Path, base: dict[str, bytes], standing: dict[str, st
             admin.communicate("STOP\n", timeout=20)
         except subprocess.TimeoutExpired:
             admin.kill()
+
+
+# ------------------------------------------------------------------------------------------------ tunnel (r2)
+TUNNEL_STUBS = r'''
+SVC="@SVC@"
+systemctl() {
+  local f=public
+  case "$*" in *cloudflared*) f=tunnel ;; esac
+  case "$1" in
+    is-active) [ "$(cat "$SVC/$f" 2>/dev/null)" = active ] ;;
+    restart)  # restarting a RUNNING public service restarts the tunnel with it; a stopped or failed one does not
+      if [ "$(cat "$SVC/public")" = active ]; then echo active > "$SVC/tunnel"; fi
+      echo active > "$SVC/public"; return 0 ;;
+    start)
+      [ "$f" != tunnel ] || [ -z "${TUNNEL_CANT_START:-}" ] || return 1
+      echo active > "$SVC/$f"; return 0 ;;
+    show) echo 999 ;;
+    *) return 0 ;;
+  esac
+}
+wait_code() { return 0; }
+sleep() { :; }
+'''
+
+
+def check_tunnel(work: Path, base: dict[str, bytes], standing: dict[str, str], db_template: Path) -> None:
+    """The real public_restart, tunnel_start and tunnel_steady against a model of the 16 December systemd behaviour."""
+    paths = make_sandbox(work / "tunnel", base, db_template)
+    svc = work / "tunnel-svc"
+    svc.mkdir(exist_ok=True)
+
+    def run(public: str, tunnel: str, tail: str, **env: str) -> subprocess.CompletedProcess:
+        (svc / "public").write_text(public)
+        (svc / "tunnel").write_text(tunnel)
+        script = sandbox_script(paths, "0" * 64, "1" * 64, TUNNEL_STUBS.replace("@SVC@", posix(svc)), standing, base)
+        return run_bash(script + "\n" + tail, work / "tunnel-run", **env)
+
+    show = 'echo "TUNNEL=$(cat "$SVC/tunnel")"\n'
+    done = run("active", "active", "public_restart && echo RC=0 || echo RC=1; " + show)
+    check("RC=0" in done.stdout and "TUNNEL=active" in done.stdout, "tunnel: a running shop restarts and the tunnel stays up", done.stdout + done.stderr)
+    done = run("inactive", "inactive", "public_restart && echo RC=0 || echo RC=1; " + show)
+    check("RC=0" in done.stdout and "TUNNEL=active" in done.stdout, "tunnel: a shop that was down comes back and the tunnel is started again", done.stdout + done.stderr)
+    done = run("inactive", "inactive", "tunnel_start() { :; }; public_restart && echo RC=0 || echo RC=1; " + show)
+    check("TUNNEL=inactive" in done.stdout, "tunnel: without the new step the model reproduces the 16 December outage (negative control)", done.stdout + done.stderr)
+    done = run("inactive", "inactive", "public_restart && echo RC=0 || echo RC=1; " + show, TUNNEL_CANT_START="1")
+    check("RC=1" in done.stdout and "TUNNEL_START_FAILED" in done.stderr, "tunnel: a tunnel that cannot start fails the restart, and says so", done.stdout + done.stderr)
+    done = run("active", "inactive", "tunnel_steady && echo RC=0 || echo RC=1; " + show)
+    check("RC=1" in done.stdout, "tunnel: a tunnel that is not active is not accepted as steady", done.stdout + done.stderr)
+    text = (DIST / BUILD.DEPLOY_NAME).read_text(encoding="utf-8")
+    body = text.split("verify_restored_snapshot() {", 1)[1].split("\n}\n", 1)[0]
+    check("tunnel_steady" in body, "tunnel: the rollback verification also requires the tunnel")
 
 
 # ------------------------------------------------------------------------------------------- preflight (read only)
@@ -632,6 +686,8 @@ def main() -> int:
                 jobs.append(pool.submit(check_preflight, work, base, standing, db_template))
             if "post" in PARTS:
                 jobs.append(pool.submit(check_post_checks, work, base, standing, db_template))
+            if "tunnel" in PARTS:
+                jobs.append(pool.submit(check_tunnel, work, base, standing, db_template))
             for job in jobs:
                 job.result()
     print(f"RESULT {sum(results)}/{len(results)} passed")

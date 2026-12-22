@@ -2,7 +2,7 @@
 
 For the owner, who runs the root steps on the server. **Nothing here has been run on production.** The deploy script asks for an exact phrase that only the owner types.
 
-**BOTH services restart** (the shop for about a minute, then the admin). Customers may see a short error during that minute. The Cloudflare tunnel follows the shop service.
+**BOTH services restart** (the shop for about a minute, then the admin). Customers may see a short error during that minute. The Cloudflare tunnel follows the shop service, and the script also starts it explicitly and waits until it stays active (revision 2).
 
 ## Read this first
 - **Not independently reviewed.** No Tester and no Security review has been done on this release. The deploy script was derived from the reviewed 21 December admin script, and the deploy and rollback flow was rehearsed offline against a copy of the live layout with stand-ins for systemctl and the backup (42 checks, all passed; see `package/REHEARSAL.md`). It has not run on the server. Get the reviews first if you follow the usual rule for database changes.

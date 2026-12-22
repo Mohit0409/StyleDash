@@ -1,7 +1,7 @@
 # What was and was not rehearsed (V4Y-WATCHIDS-20261222)
 
-Run: `.venv/Scripts/python.exe -B release/watch-visibility-20261222/package/check_package.py` (about 3 minutes; parts: files preflight post clean failures refused).
-Last full result, 23 Dec 2026: **42/42 passed** (`REHEARSAL-RUN.txt`).
+Run: `.venv/Scripts/python.exe -B release/watch-visibility-20261222/package/check_package.py` (about 3 minutes; parts: files preflight post tunnel clean failures refused).
+Last full result, 23 Dec 2026 (revision 2): **49/49 passed** (`REHEARSAL-RUN.txt`).
 
 ## Done (offline)
 - **Base pins:** the live manifest after the 21 Dec admin release was rebuilt from the 19 Dec manifest plus that release's 5 files; its hash is
@@ -19,7 +19,11 @@ Last full result, 23 Dec 2026: **42/42 passed** (`REHEARSAL-RUN.txt`).
     has a column, a failed backup;
   - the 17 post-checks run for real against the sandbox admin service serving the new files and a shop stand-in; a wrong admin.js, a shop that did not restart, a blank barcode
     in the product list, a short or empty-field feed, a served private data file and a database without the schema marker each fail and are named;
-  - the preflight passes on the sandbox with the payload and fails when a live file drifted.
+  - the preflight passes on the sandbox with the payload and fails when a live file drifted;
+  - revision 2 (review finding): the real `public_restart`, `tunnel_start` and `tunnel_steady` run against a small model of the 16 December systemd behaviour
+    (restarting a running shop restarts the tunnel, starting a stopped one does not). A shop that was down gets its tunnel started again; with the new step
+    removed the model reproduces the outage (negative control); a tunnel that cannot start fails the restart; post-check 12 now waits for three active checks in
+    a row and fails on a tunnel that is down; the rollback verification requires the tunnel. The model is my reading of the 16 December lesson, not the unit files.
 
 ## Stand-ins and limits (not hidden)
 - systemctl, runuser, flock, the backup run, the configuration digest, fsync, the terminal prompt and install's ownership options are replaced. Nothing here proves

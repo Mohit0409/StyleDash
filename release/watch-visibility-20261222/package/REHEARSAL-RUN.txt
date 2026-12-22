@@ -7,14 +7,53 @@ PASS  package: the payload holds exactly the 8 built files
 PASS  package: the branch has no later change to the released sources
 PASS  package: files carry no NUL byte
 PASS  post-checks: sandbox database has the new columns
+127.0.0.1 - - [23/Dec/2026 00:55:53] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:55:53] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:55:54] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:55:54] "GET /admin.js HTTP/1.1" 200 -
 PASS  post-checks: all 17 pass against the new admin service and the shop stand-in
+127.0.0.1 - - [23/Dec/2026 00:55:57] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:55:58] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:55:58] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:55:58] "GET /admin.js HTTP/1.1" 200 -
+PASS  post-checks: a tunnel that is not active fails
+127.0.0.1 - - [23/Dec/2026 00:56:01] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:01] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:01] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:56:02] "GET /admin.js HTTP/1.1" 200 -
 PASS  post-checks: a different served admin.js fails and is named
+127.0.0.1 - - [23/Dec/2026 00:56:02] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:02] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:02] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:56:03] "GET /admin.js HTTP/1.1" 200 -
 PASS  post-checks: a shop that did not restart fails
+127.0.0.1 - - [23/Dec/2026 00:56:05] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:05] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:05] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:56:06] "GET /admin.js HTTP/1.1" 200 -
 PASS  post-checks: a blank barcode in the public product list fails
+127.0.0.1 - - [23/Dec/2026 00:56:08] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:08] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:08] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:56:08] "GET /admin.js HTTP/1.1" 200 -
 PASS  post-checks: a short Merchant feed fails
-PASS  post-checks: a served private data file fails
+127.0.0.1 - - [23/Dec/2026 00:56:11] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:11] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
 PASS  preflight: passes on the unchanged sandbox, with the payload
+127.0.0.1 - - [23/Dec/2026 00:56:12] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:56:12] "GET /admin.js HTTP/1.1" 200 -
+PASS  post-checks: a served private data file fails
+127.0.0.1 - - [23/Dec/2026 00:56:15] "GET /api/admin/me HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:15] "PATCH /api/admin/shop-products/check/identifiers HTTP/1.1" 401 -
+127.0.0.1 - - [23/Dec/2026 00:56:15] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [23/Dec/2026 00:56:15] "GET /admin.js HTTP/1.1" 200 -
 PASS  post-checks: a database without the schema marker fails
+PASS  tunnel: a running shop restarts and the tunnel stays up
+PASS  tunnel: a shop that was down comes back and the tunnel is started again
+PASS  tunnel: without the new step the model reproduces the 16 December outage (negative control)
+PASS  tunnel: a tunnel that cannot start fails the restart, and says so
+PASS  tunnel: a tunnel that is not active is not accepted as steady
+PASS  tunnel: the rollback verification also requires the tunnel
 PASS  deploy: a clean run passes
 PASS  deploy: all 8 released files and the new manifest are in place
 PASS  deploy: nothing else in the app folder changed
@@ -31,13 +70,13 @@ PASS  deploy: a new shop that does not start is rolled back, the shop and the ad
 PASS  deploy: failed post-checks is rolled back, the shop and the admin run the old code again
 PASS  deploy: a new admin that does not start is rolled back, the shop and the admin run the old code again
 PASS  deploy: a dropped connection (HUP) mid-deploy is rolled back, the shop and the admin run the old code again
-PASS  deploy: Ctrl+C (INT) mid-deploy is rolled back, the shop and the admin run the old code again
 PASS  deploy: a kill (TERM) mid-deploy is rolled back, the shop and the admin run the old code again
+PASS  deploy: Ctrl+C (INT) mid-deploy is rolled back, the shop and the admin run the old code again
+PASS  deploy: a changed payload stops it with nothing changed
 PASS  deploy: a wrong approval phrase stops it with nothing changed
 PASS  deploy: a changed live module stops it with nothing changed
-PASS  deploy: a changed payload stops it with nothing changed
 PASS  deploy: an unknown live manifest stops it with nothing changed
 PASS  deploy: a changed live seo_catalog.py stops it with nothing changed
 PASS  deploy: a failed backup stops it with nothing changed
 PASS  deploy: a backup that already has a new column stops it with nothing changed
-RESULT 42/42 passed
+RESULT 49/49 passed
