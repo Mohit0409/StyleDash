@@ -146,6 +146,45 @@ def _row_customer_price_paise(row: sqlite3.Row) -> int:
     return _customer_price_paise(row["price_paise"], _row_commission_override(row))
 
 
+def normalize_gtin(value: Any) -> str | None:
+    """Barcode (GTIN-8/12/13/14) as digits, or None when blank.
+
+    Raises ValueError for anything that is not digits of a valid length with a
+    correct GS1 check digit; a wrong barcode must never reach Google.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Barcode must be text.")
+    text = value.strip()
+    if not text:
+        return None
+    if not text.isascii() or not text.isdigit() or len(text) not in (8, 12, 13, 14):
+        raise ValueError("Barcode must be 8, 12, 13 or 14 digits.")
+    body, check = text[:-1], int(text[-1])
+    total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(body)))
+    if (10 - total % 10) % 10 != check:
+        raise ValueError("Barcode check digit is wrong.")
+    return text
+
+
+_MPN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ./_-]{0,69}")
+
+
+def normalize_mpn(value: Any) -> str | None:
+    """Manufacturer part number as typed (trimmed), or None when blank."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Model number must be text.")
+    text = " ".join(value.split())
+    if not text:
+        return None
+    if not _MPN_RE.fullmatch(text):
+        raise ValueError("Model number may use letters, digits, space, - . / _ (up to 70 characters).")
+    return text
+
+
 _SIMILAR_GENERIC_TAGS = {"local-shop"}
 
 
@@ -349,6 +388,7 @@ class ShopWorkflow:
             self._migrate_catalog_version(db)
             self._migrate_product_commission(db)
             self._migrate_shop_gst(db)
+            self._migrate_product_identifiers(db)
             db.execute(
                 """CREATE TABLE IF NOT EXISTS admin_removed_shop_products(
                     product_id TEXT PRIMARY KEY REFERENCES shop_product_submissions(id),
@@ -872,6 +912,35 @@ class ShopWorkflow:
             ).fetchone() is None:
                 db.execute(
                     "INSERT INTO shop_schema_migrations(version,applied_at) VALUES(11,?)",
+                    (now,),
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    @staticmethod
+    def _migrate_product_identifiers(db: sqlite3.Connection) -> None:
+        """Optional barcode (gtin) and manufacturer part number (mpn); existing products stay blank.
+
+        Reversible: both columns are nullable and unused by older code
+        (SQLite 3.35+: ALTER TABLE shop_product_submissions DROP COLUMN gtin / mpn).
+        """
+        now = iso(utc_now())
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(shop_product_submissions)"
+            ).fetchall()}
+            if "gtin" not in columns:
+                db.execute("ALTER TABLE shop_product_submissions ADD COLUMN gtin TEXT")
+            if "mpn" not in columns:
+                db.execute("ALTER TABLE shop_product_submissions ADD COLUMN mpn TEXT")
+            if db.execute(
+                "SELECT 1 FROM shop_schema_migrations WHERE version=13"
+            ).fetchone() is None:
+                db.execute(
+                    "INSERT INTO shop_schema_migrations(version,applied_at) VALUES(13,?)",
                     (now,),
                 )
             db.commit()
@@ -1826,6 +1895,20 @@ class ShopWorkflow:
         return application
 
     @staticmethod
+    def _identifier_fields(row: sqlite3.Row, *, admin: bool) -> dict[str, Any]:
+        """gtin/mpn for a product DTO. Public output omits blanks (never an empty string)."""
+        keys = row.keys()
+        out: dict[str, Any] = {}
+        for name in ("gtin", "mpn"):
+            value = row[name] if name in keys else None
+            value = value.strip() if isinstance(value, str) else None
+            if value:
+                out[name] = value
+            elif admin:
+                out[name] = None
+        return out
+
+    @staticmethod
     def _serialize_product(row: sqlite3.Row, *, admin: bool = False) -> dict[str, Any]:
         attributes = json.loads(row["attributes_json"])
         attributes.pop("hsnCode", None)
@@ -1867,6 +1950,7 @@ class ShopWorkflow:
             "tryAtHomeEnabled": bool(row["try_at_home_enabled"]) if "try_at_home_enabled" in row.keys() else False,
             "exchangeAvailable": bool(row["exchange_available"]) if "exchange_available" in row.keys() else False,
             "outsideNeemuchDeliveryEnabled": outside_neemuch_delivery,
+            **ShopWorkflow._identifier_fields(row, admin=True),
             "status": row["status"],
             "rejectionReason": row["rejection_reason"] if row["status"] == "REJECTED" else None,
             "createdAt": row["created_at"],
@@ -3603,6 +3687,7 @@ class ShopWorkflow:
             "exchangeAvailable": bool(row["exchange_available"]) if "exchange_available" in row.keys() else False,
             "tryAtHomeAvailable": bool(row["try_at_home_enabled"]) if "try_at_home_enabled" in row.keys() else False,
             "outsideNeemuchDeliveryAvailable": outside_neemuch_delivery,
+            **ShopWorkflow._identifier_fields(row, admin=False),
             "vendorId": row["application_id"],
             "storeName": row["shop_name"],
             "storeSlug": store_slug,
@@ -3610,6 +3695,43 @@ class ShopWorkflow:
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
+
+    def admin_set_product_identifiers(
+        self, admin_id: str, product_id: str, gtin: Any, mpn: Any
+    ) -> dict[str, Any]:
+        """Admin-only barcode and model number. Blank clears the value; invalid input is rejected."""
+        try:
+            new_gtin = normalize_gtin(gtin)
+            new_mpn = normalize_mpn(mpn)
+        except ValueError as error:
+            raise SecurityError(400, str(error), "invalid_product_identifier") from error
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_admin(db, admin_id)
+            current = db.execute(
+                "SELECT * FROM shop_product_submissions WHERE id=?", (product_id,)
+            ).fetchone()
+            if current is None:
+                raise SecurityError(404, "Product not found.", "product_not_found")
+            if db.execute("SELECT 1 FROM admin_removed_shop_products WHERE product_id=?", (product_id,)).fetchone():
+                raise SecurityError(409, "Removed product cannot be modified.", "product_removed")
+            old = self._identifier_fields(current, admin=True)
+            if old.get("gtin") != new_gtin or old.get("mpn") != new_mpn:
+                db.execute(
+                    "UPDATE shop_product_submissions SET gtin=?,mpn=?,updated_at=? WHERE id=?",
+                    (new_gtin, new_mpn, iso(utc_now()), product_id),
+                )
+                self._audit_if_available(
+                    db, admin_id, "shop_product_identifiers_updated", "shop_product",
+                    product_id,
+                    {"previousGtin": old.get("gtin"), "newGtin": new_gtin,
+                     "previousMpn": old.get("mpn"), "newMpn": new_mpn},
+                )
+            db.commit()
+            row = db.execute(
+                "SELECT * FROM shop_product_submissions WHERE id=?", (product_id,)
+            ).fetchone()
+        return self._serialize_product(row, admin=True)
 
     def published_product_ids(self) -> set[str]:
         """Ids of products currently visible to customers (light query, no product JSON)."""

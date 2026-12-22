@@ -502,8 +502,54 @@ _CASIO_MODEL_RE = re.compile(r"\b([A-Z]{1,4}-?\d{1,4}[A-Z]{0,3}-\d[A-Z0-9]{0,4})
 
 
 def product_mpn(product: dict[str, Any]) -> str:
-    """Published mpn: empty until model codes are confirmed (MPN_PUBLISHED)."""
+    """Published mpn.
+
+    An mpn an admin saved on the product (read from the box) is always sent.
+    A code guessed from the catalogue name is sent only while MPN_PUBLISHED.
+    """
+    stored = clean(product.get("mpn"))
+    if stored:
+        return stored
     return catalogue_model_code(product) if MPN_PUBLISHED else ""
+
+
+# Words a seller typed because a form required a value; never part of a Google title.
+_TITLE_PLACEHOLDERS = frozenset({
+    "free", "free size", "default", "m", "one size", "standard", "as pictured", "as shown",
+    "not specified", "na", "n a", "n/a", "unspecified", "none", "non",
+})
+_WATCH_WORD_RE = re.compile(r"\bwatch(?:es)?\b", re.IGNORECASE)
+
+
+def is_watch_listing(product: dict[str, Any]) -> bool:
+    """A watch, by its own catalogue words (name or subcategory)."""
+    return bool(_WATCH_WORD_RE.search(f"{clean(product.get('name'))} {clean(product.get('subcategory'))}"))
+
+
+def title_part_is_placeholder(value: Any, product: dict[str, Any]) -> bool:
+    """True when a size or colour value must not be appended to the feed title.
+
+    Only watches are affected: "M", "Free" or "Default" can be a real value for
+    clothes, shoes and groceries, so other products keep their titles unchanged.
+    """
+    key = text_key(value)
+    if not key:
+        return False
+    return is_watch_listing(product) and key in _TITLE_PLACEHOLDERS
+
+
+def valid_gtin(value: Any) -> str:
+    """The barcode as digits when it is a real GTIN-8/12/13/14, else "" (never guessed)."""
+    text = clean(value)
+    if not text or not text.isascii() or not text.isdigit() or len(text) not in (8, 12, 13, 14):
+        return ""
+    total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(text[:-1])))
+    return text if (10 - total % 10) % 10 == int(text[-1]) else ""
+
+
+def product_gtin(product: dict[str, Any]) -> str:
+    """Barcode to publish: only a stored, check-digit-valid GTIN."""
+    return valid_gtin(product.get("gtin"))
 
 
 def catalogue_model_code(product: dict[str, Any]) -> str:

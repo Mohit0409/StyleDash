@@ -5858,6 +5858,7 @@ class StyleDashRequestHandler(SimpleHTTPRequestHandler):
             # and device-compatibility labels are sent without a brand.
             actual_brand, _brand_status = seo_catalog.brand_info(product)
             mpn = seo_catalog.product_mpn(product)
+            gtin = seo_catalog.product_gtin(product)
             material = seo_catalog.feed_material(product)
             seo_name = seo_catalog.seo_product_name(product)
             reviewed_watch_name = seo_catalog.reviewed_watch_title(product)
@@ -5888,12 +5889,17 @@ class StyleDashRequestHandler(SimpleHTTPRequestHandler):
                 colour = clean(variant.get("colourName"))
 
                 title_parts = [seo_name]
-                if colour and colour.casefold() not in seo_name.casefold():
+                if (
+                    colour
+                    and colour.casefold() not in seo_name.casefold()
+                    and not seo_catalog.title_part_is_placeholder(colour, product)
+                ):
                     title_parts.append(colour)
                 if (
                     size
                     and size.casefold() not in {"default", "na", "n/a"}
                     and size.casefold() not in seo_name.casefold()
+                    and not seo_catalog.title_part_is_placeholder(size, product)
                 ):
                     title_parts.append(size)
                 item_title = " - ".join(title_parts)[:150]
@@ -5944,6 +5950,8 @@ class StyleDashRequestHandler(SimpleHTTPRequestHandler):
 
                 if actual_brand:
                     parts.append(f"<g:brand>{xml_text(actual_brand)}</g:brand>")
+                    if gtin:
+                        parts.append(f"<g:gtin>{xml_text(gtin)}</g:gtin>")
                     if mpn:
                         parts.append(f"<g:mpn>{xml_text(mpn)}</g:mpn>")
                 else:
@@ -7735,6 +7743,9 @@ class StyleDashRequestHandler(SimpleHTTPRequestHandler):
             brand = seo_catalog.brand_info(product)[0]
             if brand:
                 product_schema["brand"] = {"@type": "Brand", "name": brand}
+                gtin = seo_catalog.product_gtin(product)
+                if gtin:
+                    product_schema[{8: "gtin8", 12: "gtin12", 13: "gtin13", 14: "gtin14"}[len(gtin)]] = gtin
                 mpn = seo_catalog.product_mpn(product)
                 if mpn:
                     product_schema["mpn"] = mpn

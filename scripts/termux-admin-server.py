@@ -3221,6 +3221,18 @@ class AdminHandler(BaseHTTPRequestHandler):
                     admin["id"], product_id, payload["commissionBasisPoints"]
                 )
                 self._json(200, {"success": True, "product": result}); return
+            identifiers_match = re.fullmatch(r"/api/admin/shop-products/([^/]+)/identifiers", path)
+            if identifiers_match:
+                if not isinstance(payload, dict) or set(payload) != {"gtin", "mpn"}:
+                    raise SecurityError(
+                        400, "Supply only gtin and mpn (text or null).",
+                        "invalid_product_identifier",
+                    )
+                product_id = unquote(identifiers_match.group(1))
+                result = self._shops().admin_set_product_identifiers(
+                    admin["id"], product_id, payload["gtin"], payload["mpn"]
+                )
+                self._json(200, {"success": True, "product": result}); return
             if path == "/api/admin/shop-products/bulk-features":
                 if not isinstance(payload, dict) or set(payload) != {"ids", "feature", "enabled"}:
                     raise SecurityError(

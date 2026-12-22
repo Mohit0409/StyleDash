@@ -1,0 +1,34 @@
+# Watch visibility, Phase 1 (2026-12-22): built offline, NOT deployed, NOT committed
+
+Branch `watch-visibility-phase1-20261222`, worktree `.worktrees/watch-visibility-20261222`, from commit e2593e3.
+
+## Base: UNVERIFIED against the live server
+The six code files match the 19 Dec live manifest (2d63885b) byte for byte: termux-spa-server.py, termux-admin-server.py,
+styledash_shops.py, seo_catalog.py, watch_merchant_fields.py, watch_seo_titles.py. The two data files copied into scripts/
+(watch_seo_titles.json, merchant_field_edits.json) also match it. Not checked: the 21 Dec release (live manifest c7608aab)
+and anything changed since. Server reads were blocked, so the owner must compare hashes before deploy.
+Proof the base is right for the feed: rebuilding the feed offline from the public product list gave 4336 items, the same
+ids as the live feed (0 only-live, 0 only-rebuilt).
+
+## What changed
+1. gtin / mpn: nullable columns (migration 13, additive, reversible), admin-only setter `/api/admin/shop-products/<id>/identifiers`,
+   Admin "Barcode / model" button, public API shows them only when set, feed `g:gtin`/`g:mpn`, JSON-LD gtin8/12/13/14 + mpn.
+   Stored mpn is sent (admin typed it); a code guessed from the name is still held back (MPN_PUBLISHED stays False).
+2. Titles: watch size/colour placeholders ("Default", "One Size", "As shown", "M", ...) dropped from feed titles (watches only);
+   92 new reviewed titles added to watch_seo_titles.json (43 existing kept, 135 total), each guarded by name, brand, description hash and colours.
+3. Price: no change needed. All 7 watches named in the brief now show the same price on the page, in JSON-LD and in the feed.
+4. Delivery/stock: preview only. No stock mismatches. 50 watch listings are local-only. NOT enabled: 2065 of 2725 products are local-only,
+   so removing them from the feed would remove about 76% of it. Needs mj's decision.
+
+## Evidence
+- server/tests/test_product_identifiers.py: 14/14 (validators, migration, setter, public output, feed builder).
+- test_shop_workflow, test_catalog_normalization, test_published_product_catalogue_limit: same 8 failures + 1 error on the unmodified base.
+- test_admin, test_release_blockers, test_surgical_combined_release: same 3 failures on base and branch.
+- reports/: mpn-dry-run.csv (135 ready of 138), titles-before-after.csv, feed-before-after.csv (163 watch titles change, 0 others), preview-*.csv.
+- Rebuilt feed: watch titles with a placeholder word or bracket 108 -> 0.
+
+## Not done / needs mj
+- No independent Tester/Security review, no server rehearsal, no Merchant Center test fetch, no deploy package.
+- Do not fill mpn values from mpn-dry-run.csv until mj accepts that seller-typed codes count as evidence (owner decision 20 Nov).
+- Task 4 scope (above), and whether non-watch products need the same title rule.
+- Deploy: admin.js/serve files need the usual hash-gated package; migration 13 needs a DB backup first.
