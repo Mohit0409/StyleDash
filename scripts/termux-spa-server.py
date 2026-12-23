@@ -5950,9 +5950,11 @@ class StyleDashRequestHandler(SimpleHTTPRequestHandler):
 
                 if actual_brand:
                     parts.append(f"<g:brand>{xml_text(actual_brand)}</g:brand>")
-                    if gtin:
+                    # The barcode and model number are saved once per product.  When a product has several
+                    # variant items each one needs its own, so none is sent rather than the same one on all.
+                    if gtin and not multiple_variants:
                         parts.append(f"<g:gtin>{xml_text(gtin)}</g:gtin>")
-                    if mpn:
+                    if mpn and not multiple_variants:
                         parts.append(f"<g:mpn>{xml_text(mpn)}</g:mpn>")
                 else:
                     parts.append("<g:identifier_exists>no</g:identifier_exists>")

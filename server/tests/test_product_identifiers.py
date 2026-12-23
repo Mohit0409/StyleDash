@@ -32,6 +32,23 @@ class GtinRules(unittest.TestCase):
             if isinstance(bad, str):
                 self.assertEqual(seo_catalog.valid_gtin(bad), "", bad)
 
+    def test_placeholders_are_refused(self):
+        for bad in ("0" * 8, "0" * 12, "0" * 13, "0" * 14):
+            with self.assertRaises(ValueError, msg=bad):
+                normalize_gtin(bad)
+            self.assertEqual(seo_catalog.valid_gtin(bad), "", bad)
+        for bad in ("N/A", "n a", "None", "default", "Unknown", "TBD", "0", "000", "-", "0-0"):
+            with self.assertRaises(ValueError, msg=bad):
+                normalize_mpn(bad)
+        for good in ("F-91W-1", "MW-240-1E2V", "A168WG-9", "0A-1"):
+            self.assertEqual(normalize_mpn(good), good)
+            self.assertFalse(seo_catalog.mpn_is_placeholder(good), good)
+        self.assertTrue(seo_catalog.mpn_is_placeholder("N/A"))
+
+    def test_placeholder_sets_agree(self):
+        from scripts.styledash_shops import _MPN_PLACEHOLDERS as shop_set
+        self.assertEqual(set(shop_set), set(seo_catalog._MPN_PLACEHOLDERS))
+
     def test_blank_is_none_never_empty_string(self):
         for blank in (None, "", "   "):
             self.assertIsNone(normalize_gtin(blank))
@@ -210,6 +227,25 @@ class FeedOutput(unittest.TestCase):
         for blank in ("p2", "p3"):
             self.assertIsNone(items[blank].find(_G + "gtin"), blank)
             self.assertIsNone(items[blank].find(_G + "mpn"), blank)
+
+    def test_barcode_and_model_are_not_repeated_on_variant_items(self):
+        two = _product("m1", "CASIO MW-240-1E2V Watch", sizes=("Default", "Default"), colours=("Black", "Silver"),
+                       gtin=VALID_13, mpn="MW-240-1E2V")
+        one = _product("s1", "CASIO F-91W-1 Watch", gtin=VALID_13, mpn="F-91W-1")
+        items = build_feed([two, one])
+        variant_items = [item for key, item in items.items() if key.startswith("m1")]
+        self.assertEqual(len(variant_items), 2)
+        for item in variant_items:
+            self.assertIsNone(item.find(_G + "gtin"))
+            self.assertIsNone(item.find(_G + "mpn"))
+            self.assertEqual(item.findtext(_G + "brand"), "Casio")
+        self.assertEqual(items["s1"].findtext(_G + "gtin"), VALID_13)
+        self.assertEqual(items["s1"].findtext(_G + "mpn"), "F-91W-1")
+
+    def test_stored_placeholder_model_is_not_published(self):
+        items = build_feed([_product("n1", "CASIO F-91W-1 Watch", mpn="N/A", gtin="0000000000000")])
+        self.assertIsNone(items["n1"].find(_G + "mpn"))
+        self.assertIsNone(items["n1"].find(_G + "gtin"))
 
     def test_watch_titles_never_carry_placeholder_words(self):
         items = build_feed([

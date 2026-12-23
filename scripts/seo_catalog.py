@@ -501,6 +501,18 @@ def product_image_urls(product: dict[str, Any], absolute_url: Callable[[Any], st
 _CASIO_MODEL_RE = re.compile(r"\b([A-Z]{1,4}-?\d{1,4}[A-Z]{0,3}-\d[A-Z0-9]{0,4})\b")
 
 
+# Words typed because a form wanted a value; never a model number.  Keep in step with styledash_shops.
+_MPN_PLACEHOLDERS = frozenset({
+    "na", "n a", "n/a", "none", "null", "nil", "default", "unknown", "unspecified", "not specified",
+    "not available", "tbd", "test", "sample", "model", "code",
+})
+
+
+def mpn_is_placeholder(value: Any) -> bool:
+    text = " ".join(clean(value).split())
+    return text.casefold() in _MPN_PLACEHOLDERS or not text.strip(" 0./_-")
+
+
 def product_mpn(product: dict[str, Any]) -> str:
     """Published mpn.
 
@@ -508,7 +520,7 @@ def product_mpn(product: dict[str, Any]) -> str:
     A code guessed from the catalogue name is sent only while MPN_PUBLISHED.
     """
     stored = clean(product.get("mpn"))
-    if stored:
+    if stored and not mpn_is_placeholder(stored):
         return stored
     return catalogue_model_code(product) if MPN_PUBLISHED else ""
 
@@ -542,6 +554,8 @@ def valid_gtin(value: Any) -> str:
     """The barcode as digits when it is a real GTIN-8/12/13/14, else "" (never guessed)."""
     text = clean(value)
     if not text or not text.isascii() or not text.isdigit() or len(text) not in (8, 12, 13, 14):
+        return ""
+    if not text.strip("0"):
         return ""
     total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(text[:-1])))
     return text if (10 - total % 10) % 10 == int(text[-1]) else ""

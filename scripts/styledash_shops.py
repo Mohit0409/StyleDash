@@ -161,6 +161,8 @@ def normalize_gtin(value: Any) -> str | None:
         return None
     if not text.isascii() or not text.isdigit() or len(text) not in (8, 12, 13, 14):
         raise ValueError("Barcode must be 8, 12, 13 or 14 digits.")
+    if not text.strip("0"):
+        raise ValueError("Barcode cannot be all zeros.")
     body, check = text[:-1], int(text[-1])
     total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(body)))
     if (10 - total % 10) % 10 != check:
@@ -169,6 +171,11 @@ def normalize_gtin(value: Any) -> str | None:
 
 
 _MPN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ./_-]{0,69}")
+# Words typed because a form wanted a value; never a model number.  Keep in step with seo_catalog.
+_MPN_PLACEHOLDERS = frozenset({
+    "na", "n a", "n/a", "none", "null", "nil", "default", "unknown", "unspecified", "not specified",
+    "not available", "tbd", "test", "sample", "model", "code",
+})
 
 
 def normalize_mpn(value: Any) -> str | None:
@@ -182,6 +189,8 @@ def normalize_mpn(value: Any) -> str | None:
         return None
     if not _MPN_RE.fullmatch(text):
         raise ValueError("Model number may use letters, digits, space, - . / _ (up to 70 characters).")
+    if text.casefold() in _MPN_PLACEHOLDERS or not text.strip(" 0./_-"):
+        raise ValueError("Model number looks like a placeholder; leave it blank if the box has none.")
     return text
 
 
