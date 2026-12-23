@@ -5,7 +5,7 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 **BOTH services restart** (the shop for about a minute, then the admin). Customers may see a short error during that minute. The Cloudflare tunnel follows the shop service, and the script also starts it explicitly and waits until it stays active (revision 2).
 
 ## Read this first
-- **Not independently reviewed.** No Tester and no Security review has been done on this release. The deploy script was derived from the reviewed 21 December admin script, and the deploy and rollback flow was rehearsed offline against a copy of the live layout with stand-ins for systemctl and the backup (see `package/REHEARSAL.md` for every check and its limits). It has not run on the server. Get the reviews first if you follow the usual rule for database changes.
+- **Reviewed once, offline, and fixed afterwards.** A Tester review (PASS WITH CONDITIONS) and a Security review (PASS) were done on revision 3. This revision 4 fixes what they found (the barcode repeated on variant items, placeholder values, a syntax check that could fail open, the notes below). The fixes themselves have had only the offline harness and unit tests, not a second review. The deploy and rollback flow was rehearsed offline against a copy of the live layout with stand-ins for systemctl and the backup (see `package/REHEARSAL.md` for every check and its limits). It has not run on the server.
 - **Built on the live files after the 21 December admin release** (integrity manifest `c7608aab…`, rebuilt offline from the 19 December manifest plus that release's five files; its hash matches the one recorded after that deploy). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
 - **One database change:** two empty columns, `gtin` and `mpn`, are added to the product table. They are tried first on a copy of the fresh backup. No order, invoice, price or product value is edited. A rollback restores code only; the two columns stay and the old code ignores them.
 - **Google Merchant Center is not told anything by the deploy.** The feed only starts carrying a barcode or model number after you save one on a product.
@@ -14,7 +14,8 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 | Where | Change |
 |---|---|
 | Admin, each product card | New button **Barcode / model**: you type the barcode (8, 12, 13 or 14 digits, checked) and the model number from the box. Blank clears it. A wrong barcode is refused. |
-| Shop, Google feed and product pages | A saved barcode appears as `g:gtin` and in the product data for Google; a saved model number as `g:mpn`. Nothing is sent for a product without them. |
+| Shop, Google feed and product pages | A saved barcode appears as `g:gtin` and in the product data for Google; a saved model number as `g:mpn`. Nothing is sent for a product without them. **A product with more than one colour or size is sent without them in the feed** (the product page still carries them), because the feed has one item per variant and one barcode must not sit on all of them. |
+| Admin, barcode and model checks | An all-zero barcode, and model numbers such as `N/A`, `None`, `Default`, `Unknown`, `TBD` or only zeros, are refused. |
 | Shop, Google feed titles of watches | "Default", "One Size", "As shown", "As pictured", "Standard", "Free", "Not specified" and "M" are no longer added to a watch title. Other products are unchanged. |
 | Shop, watch names | 92 more watches get a clean Google title (135 in all). Each is guarded by the product's name, brand, description and colours: if the shop edits one of those the old title is used again. Page titles of those watches change too. |
 | Integrity manifest | 8 rows updated. |
@@ -58,7 +59,8 @@ After the fresh backup it tries the new code on a copy of that backup and prints
 Success line: `WATCHIDS_DEPLOYMENT=PASS ... rollback_snapshot=... records_lost=no ...`. **Write down `rollback_snapshot=`.** A few `curl: (7)` lines during the restart are normal.
 
 Any other ending: stop and keep the output.
-- `WATCHIDS_AUTO_ROLLBACK=PASS`: the code was put back.
+- `WATCHIDS_AUTO_ROLLBACK=PASS`: the code was put back. The two empty columns (and any barcode you saved) stay in the database; that is expected, and the deploy can be run again once the cause is understood.
+- If a run was killed hard (`kill -9`) the folder `/run/v4y-watchids.lock` can be left behind and the next run stops with "another run of this release holds /run/v4y-watchids.lock" (a reboot clears it, because `/run` is temporary). Check that no `WATCHIDS_DEPLOY.sh` process is running (`pgrep -fa WATCHIDS_DEPLOY`; `cat /run/v4y-watchids.lock/pid` shows the old process number), then `rm -r /run/v4y-watchids.lock`. If the earlier run died half-way, follow the paragraph under "If something is wrong" before starting again.
 - A known false alarm: the data guard can report a lost `customer_auth_identities` record when a customer signed in or out during the deploy.
 
 **D. Check** (same root shell):
@@ -75,6 +77,7 @@ Close old admin tabs, open a new one and sign in.
 4. Open the product page (view source, search for `gtin`) and the feed `https://vibe4you.in/google-merchant-feed.xml` (search for `g:gtin`): the value appears for that product only.
 5. Clear both values on a test product: they disappear everywhere.
 6. Do not fill barcodes or model numbers from the list in the reports until you have checked each against the box.
+7. Fill a barcode only on a product with ONE colour and size. On a product with several, the feed carries none (see "What changes"); a per-variant barcode needs a later change.
 
 ## If something is wrong
 ```
@@ -92,4 +95,4 @@ It refuses, changing nothing, if a later release has been deployed. Success line
 | WATCHIDS_DEPLOY.sh | `@@DEPLOY_SHA256@@` |
 | WATCHIDS_PREFLIGHT_READONLY.sh | `@@PREFLIGHT_SHA256@@` |
 
-How it was made: the scripts are the 21 December admin release scripts with exact-match edits (public restart, the database column step tried on a backup copy, new post-checks), see `derive_templates.py`. Source commit `4c79a03`.
+How it was made: the scripts are the 21 December admin release scripts with exact-match edits (public restart, the database column step tried on a backup copy, new post-checks), see `derive_templates.py`. Source commit `@@COMMIT@@`.

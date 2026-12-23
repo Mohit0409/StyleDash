@@ -16,9 +16,9 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export LC_ALL=C
 unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE PYTHONINSPECT PYTHONWARNINGS
 
-readonly EXPECTED_PAYLOAD_SHA256="7b0ceba5520f1436469166143fd1f5ab1df6827816c9d1927ed5557743f9fffe"
-readonly EXPECTED_PREFLIGHT_SHA256="a3f29ca76db0e2e2e0dfebd5d2d5eb3aa42ef56f0b6ac0e1d92f9429e1daa03a"
-readonly EXPECTED_NEW_MANIFEST="349276be15eb39d7a19d737599904732b1ee3ed9f00eefd5f99b374ce5a808f8"
+readonly EXPECTED_PAYLOAD_SHA256="7aeae3f4a92a4cd1f0d80cde4b155f5beaaf938295aa751de20e101e86148289"
+readonly EXPECTED_PREFLIGHT_SHA256="a7f826dee1a6f618c5d72eac4de6e7184affd829781020543b86c4202e967b10"
+readonly EXPECTED_NEW_MANIFEST="60fdd77efd37ddc465dbb2e9aa52f3d96f6e4710cb19ca0a8223a6adb3b09be0"
 readonly APP_ROOT="/opt/vibe4you-production"
 readonly DATA_ROOT="/var/lib/vibe4you-production"
 readonly BACKUP_ROOT="/var/backups/vibe4you-production/data"
@@ -45,11 +45,11 @@ declare -A OLD=(
   [server/watch_seo_titles.json]="a8852558f80fc34ee88c85f4d0a78c4d632f269d69607d79df01d3bbd113d7db"
 )
 declare -A NEW=(
-  [server/serve.py]="ccc919a60a1a4662029fa076c2817114c26bd65a17a1e8e3ffbc4a3777d8a3f1"
-  [server/seo_catalog.py]="9709fe75e5cf9d825bbd188c19e877c67bd939fc9be4430389ff6b8c9c39c882"
+  [server/serve.py]="9a92f0a02b3b39287a980d0acbca95d3fa77b12ebc6cb7c91665fdffa91adcd8"
+  [server/seo_catalog.py]="bce8875d48126c266bfc7668f13ac15609f236836591016b1afbfda0d62cc47f"
   [server/watch_seo_titles.json]="2164ffb517ab4a0d4f68918d8ed95d3f5d3873d3cdeb02c84c8ba06d7049a761"
-  [admin/styledash_shops.py]="603625914150d82cae54d4965c0dd83414f7ec24cfcc94040e1c66abaaaf4fdd"
-  [server/styledash_shops.py]="a448752597408368d8d1dcc01d9331e6920792094e38609807fdc71e98ca5269"
+  [admin/styledash_shops.py]="f3c8379a8844a65da5201ebe7d1cd9cdc722e5f9bd19f4d4aca59a713bed1a35"
+  [server/styledash_shops.py]="9456a67c67f1b8646bb055de207f4bd94922db26af334b952c0b41bd51f93bff"
   [admin/serve.py]="710c8e3c14d2ec5b3ec0d6b6e2d87b8aa3e44dd3c6fe14053bcf60546b551905"
   [admin/admin/admin.js]="ce8e58c50e9fd7f30061a60fe9f93e2c1911ef0c191fe9096384c3e2b3638799"
   [admin/admin/index.html]="4e8574b60c21aca2e5c7b96b7a471d9ef46079cc3fd8f7f3678e0b2624ed0558"
@@ -507,7 +507,7 @@ syntax_check_candidate() {
 for path in sys.argv[1:]:
     compile(open(path, "rb").read(), path, "exec")' \
     "$extracted/admin/serve.py" "$extracted/admin/styledash_shops.py" \
-    "$extracted/server/serve.py" "$extracted/server/seo_catalog.py" "$extracted/server/styledash_shops.py"
+    "$extracted/server/serve.py" "$extracted/server/seo_catalog.py" "$extracted/server/styledash_shops.py" || return 1
   "$APP_ROOT/venv/bin/python" -I -B -c 'import json,sys;json.load(open(sys.argv[1], encoding="utf-8"))' "$extracted/server/watch_seo_titles.json"
 }
 import_check_candidate() {

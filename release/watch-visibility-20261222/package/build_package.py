@@ -135,7 +135,8 @@ def main() -> None:
         STAGE_LISTS=f"replaced = {json.dumps(old)}\nadded = {json.dumps(list(ADDED))}\n"), "deploy")
     (OUT / DEPLOY_NAME).write_bytes(deploy)
     runbook = fill((HERE / "templates" / "RUNBOOK.template.md").read_text(encoding="utf-8"),
-                   {"PAYLOAD_SHA256": payload_sha, "DEPLOY_SHA256": sha(deploy), "PREFLIGHT_SHA256": sha(preflight)}, "runbook")
+                   {"PAYLOAD_SHA256": payload_sha, "DEPLOY_SHA256": sha(deploy), "PREFLIGHT_SHA256": sha(preflight),
+                    "COMMIT": make_candidate.COMMIT}, "runbook")
     (OUT / "RUNBOOK.md").write_bytes(runbook)
     names = [PAYLOAD_NAME, DEPLOY_NAME, PREFLIGHT_NAME, "RUNBOOK.md"]
     (OUT / "SHA256SUMS").write_bytes("".join(f"{sha((OUT / n).read_bytes())}  {n}\n" for n in names).encode())

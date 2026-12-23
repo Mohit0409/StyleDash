@@ -102,7 +102,7 @@ CHECKS = r"""syntax_check_candidate() {
 for path in sys.argv[1:]:
     compile(open(path, "rb").read(), path, "exec")' \
     "$extracted/admin/serve.py" "$extracted/admin/styledash_shops.py" \
-    "$extracted/server/serve.py" "$extracted/server/seo_catalog.py" "$extracted/server/styledash_shops.py"
+    "$extracted/server/serve.py" "$extracted/server/seo_catalog.py" "$extracted/server/styledash_shops.py" || return 1
   "$APP_ROOT/venv/bin/python" -I -B -c 'import json,sys;json.load(open(sys.argv[1], encoding="utf-8"))' "$extracted/server/watch_seo_titles.json"
 }
 import_check_candidate() {

@@ -33,10 +33,11 @@ ids as the live feed (0 only-live, 0 only-rebuilt).
 - Task 4 scope (above), and whether non-watch products need the same title rule.
 - Deploy: admin.js/serve files need the usual hash-gated package; migration 13 needs a DB backup first.
 
-## Deploy package (built 2026-12-23, uncommitted): `package/dist/`
+## Deploy package (revision 4, built 2026-12-23): `package/dist/`
 Start with `package/dist/RUNBOOK.md`; what was and was not rehearsed: `package/REHEARSAL.md`.
 Pinned on the live manifest after the 21 Dec admin release (`c7608aab4be9...`, rebuilt offline; hash equals the one recorded then).
-Payload `7b0ceba5...`, preflight `a3f29ca7...`, new manifest `349276be...` (unchanged); revision 3 deploy `27b4bd63...`, runbook `b47fc987...`.
+Revision 4: payload `7aeae3f4...`, preflight `a7f826de...`, new manifest `60fdd77e...`, deploy `a211924b...`, runbook `1410c755...`. Source commit `638e9f6`.
 8 files replaced, both services restart, two nullable columns added (tried first on a copy of the fresh backup).
-Rehearsed offline end to end with stand-ins (52/52, `package/REHEARSAL.md`). NOT independently reviewed, NOT run on the server.
+Rehearsed offline end to end with stand-ins (52/52, `package/REHEARSAL.md`). Reviewed once offline on revision 3 (Tester PASS WITH CONDITIONS, Security PASS); revision 4 fixes their findings and has NOT had a second review. NOT run on the server.
 Revision 2 (2026-12-23, after my own review): the deploy script now starts the tunnel explicitly after every public restart (as the 16 Dec manual-link r3 did), waits for it to stay active (post-check 12), and the rollback verification requires it. Revision 3 (2026-12-23, second own review): a redeploy after a rollback was refused because the check on the backup copy demanded that the columns be absent; it now accepts existing columns and saved values and requires them unchanged. Open nit left as is: seller-facing product lists show `gtin`/`mpn` as null (`_serialize_product` hard-codes admin=True).
+Revision 4 (2026-12-23, after the Tester and Security reviews): the Google feed sends `g:gtin`/`g:mpn` only for a product with ONE variant (the feed has one item per variant, so one saved barcode would have sat on every colour; 8 live watches have several); an all-zero barcode and placeholder model numbers (N/A, None, Default, Unknown, TBD, only zeros) are refused when saved and ignored when published; `syntax_check_candidate` now fails on the FIRST compile error (it used to be masked by the second command under `|| die`); runbook gained the rollback-PASS and stale-lock notes. Still open: `is_watch_listing` is a loose word match ("Watch Strap" counts, "Wristwatch" does not), feed titles only.
