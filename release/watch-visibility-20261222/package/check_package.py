@@ -405,6 +405,20 @@ def check_flow(work: Path, base: dict[str, bytes], standing: dict[str, str], db_
               "rollback: restores the old files and manifest", done.stdout + done.stderr)
         check("public_restart" in log_after and {"gtin", "mpn"} <= columns(paths["data"]),
               "rollback: the shop restarted on the old code, which runs on the database that kept the two columns")
+        # the second attempt after that rollback: the columns stay, and an admin has saved a barcode meanwhile
+        db = sqlite3.connect(paths["data"] / "styledash.db")
+        pid = db.execute("SELECT id FROM shop_product_submissions WHERE status='PUBLISHED' ORDER BY id").fetchone()[0]
+        db.execute("UPDATE shop_product_submissions SET gtin=?, mpn=? WHERE id=?", ("4006381333931", "REHEARSAL-2", pid))
+        db.commit()
+        db.close()
+        done, _log, out = deploy(root, paths)
+        db = sqlite3.connect(paths["data"] / "styledash.db")
+        kept = db.execute("SELECT gtin, mpn FROM shop_product_submissions WHERE id=?", (pid,)).fetchone()
+        db.close()
+        check(done.returncode == 0 and "WATCHIDS_DEPLOYMENT=PASS" in out and kept == ("4006381333931", "REHEARSAL-2")
+              and all((app / p).read_bytes() == data for p, data in FILES.items())
+              and "REHEARSAL-2" not in out and "columns_present_before=2 saved_values_kept=2" in out,
+              "deploy: a second attempt after a rollback passes and keeps the barcode saved in between", out)
 
     def failing(case):
         name, label, env = case
@@ -452,14 +466,47 @@ def check_flow(work: Path, base: dict[str, bytes], standing: dict[str, str], db_
         ("manifest", "an unknown live manifest", change_manifest, phrase, {}),
         ("module", "a changed live module", change_live, phrase, {}),
         ("replaced", "a changed live seo_catalog.py", change_replaced, phrase, {}),
-        ("column", "a backup that already has a new column", None, phrase, {"BACKUP_HAS_COLUMN": "1"}),
         ("backup", "a failed backup", None, phrase, {"BACKUP_FAILS": "1"}))
 
     def refusals():
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(refused, cases))
 
-    for name, part in (("clean", clean_run_and_rollback), ("failures", failures), ("refused", refusals)):
+    def retry_cases():
+        """A second attempt after a rollback: the database already has the columns, and may hold saved values."""
+        def live_values(paths):
+            db = sqlite3.connect(paths["data"] / "styledash.db")
+            try:
+                return db.execute("SELECT gtin, mpn FROM shop_product_submissions WHERE gtin IS NOT NULL OR mpn IS NOT NULL ORDER BY id").fetchall()
+            finally:
+                db.close()
+
+        def saved_values(paths):
+            db = sqlite3.connect(paths["data"] / "styledash.db")
+            db.execute("ALTER TABLE shop_product_submissions ADD COLUMN gtin TEXT")
+            db.execute("ALTER TABLE shop_product_submissions ADD COLUMN mpn TEXT")
+            db.execute("INSERT INTO shop_schema_migrations(version, applied_at) VALUES(13, '2026-12-23T00:00:00Z')")
+            pid = db.execute("SELECT id FROM shop_product_submissions WHERE status='PUBLISHED' ORDER BY id").fetchone()[0]
+            db.execute("UPDATE shop_product_submissions SET gtin=?, mpn=? WHERE id=?", ("4006381333931", "REHEARSAL-1", pid))
+            db.commit()
+            db.close()
+
+        for name, label, mutate, env, expect in (
+                ("column", "a backup that already has one of the new columns", None, {"BACKUP_HAS_COLUMN": "1"}, []),
+                ("values", "a database that already has both columns and a saved barcode", saved_values, {}, [("4006381333931", "REHEARSAL-1")])):
+            root, paths = prepare(name, mutate)
+            done, log, out = deploy(root, paths, **env)
+            check(done.returncode == 0 and "WATCHIDS_DEPLOYMENT=PASS" in out and {"gtin", "mpn"} <= columns(paths["data"])
+                  and live_values(paths) == expect and "REHEARSAL-1" not in out and "4006381333931" not in out,
+                  f"deploy: {label} passes, keeps every saved value and prints no value", out)
+            if expect:
+                check("columns_present_before=2 saved_values_kept=2" in out, "deploy: the check on the backup copy saw the saved value and left it alone", out)
+
+    def clean_all():
+        clean_run_and_rollback()
+        retry_cases()
+
+    for name, part in (("clean", clean_all), ("failures", failures), ("refused", refusals)):
         if name in PARTS:
             part()
 

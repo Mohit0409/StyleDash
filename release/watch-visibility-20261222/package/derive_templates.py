@@ -158,7 +158,9 @@ try:
     before = raw.execute("SELECT COUNT(*) FROM shop_product_submissions").fetchone()[0]
     published_before = raw.execute("SELECT COUNT(*) FROM shop_product_submissions WHERE status=?", ("PUBLISHED",)).fetchone()[0]
     columns_before = {r[1] for r in raw.execute("PRAGMA table_info(shop_product_submissions)")}
-    assert not ({"gtin", "mpn"} & columns_before), "the backup already has the columns"
+    # A backup taken after an earlier attempt that was rolled back already has the columns, perhaps with saved values. That is
+    # fine: starting the new code must then change nothing, and every saved value must still be there afterwards.
+    saved_before = {name: raw.execute("SELECT COUNT(*) FROM shop_product_submissions WHERE LENGTH(TRIM(" + name + ")) > 0").fetchone()[0] for name in ("gtin", "mpn") if name in columns_before}
     raw.close()
     store = styledash_shops.ShopWorkflow(Path(db_path))
     store = styledash_shops.ShopWorkflow(Path(db_path))  # a second start must change nothing
@@ -166,13 +168,14 @@ try:
     info = {r[1]: r for r in raw.execute("PRAGMA table_info(shop_product_submissions)")}
     assert "gtin" in info and "mpn" in info and info["gtin"][3] == 0 and info["mpn"][3] == 0
     assert raw.execute("SELECT COUNT(*) FROM shop_product_submissions").fetchone()[0] == before
-    assert raw.execute("SELECT COUNT(*) FROM shop_product_submissions WHERE gtin IS NOT NULL OR mpn IS NOT NULL").fetchone()[0] == 0
+    saved_after = {name: raw.execute("SELECT COUNT(*) FROM shop_product_submissions WHERE LENGTH(TRIM(" + name + ")) > 0").fetchone()[0] for name in ("gtin", "mpn")}
+    assert saved_after == {name: saved_before.get(name, 0) for name in ("gtin", "mpn")}, "starting the new code changed a saved barcode or model number"
     assert raw.execute("SELECT COUNT(*) FROM shop_schema_migrations WHERE version=13").fetchone()[0] == 1
     admins = [r[0] for r in raw.execute("SELECT id FROM admin_users WHERE is_active=1 ORDER BY id")]
     pids = [r[0] for r in raw.execute("SELECT id FROM shop_product_submissions WHERE status=? ORDER BY id", ("PUBLISHED",))]
     raw.close()
     public = store.list_published_products()
-    assert all("gtin" not in p and "mpn" not in p for p in public), "a blank value leaked into the public product"
+    assert all(isinstance(p.get(k, "x"), str) and p.get(k, "x").strip() for p in public for k in ("gtin", "mpn")), "a blank value leaked into the public product"
     if role == "admin":
         assert admins and pids, "no admin or published product to try the barcode on"
         pid = next(p["id"] for p in public)
@@ -191,7 +194,7 @@ try:
 except Exception as error:
     print("WATCHIDS_MIGRATION_CHECK=FAIL role=" + role + " " + type(error).__name__ + " " + str(error)[:120])
     raise SystemExit(1)
-print(f"WATCHIDS_MIGRATION_CHECK=OK role={role} products={before} published={published_before} public_returned={len(public)}")' \
+print(f"WATCHIDS_MIGRATION_CHECK=OK role={role} products={before} published={published_before} public_returned={len(public)} columns_present_before={len(saved_before)} saved_values_kept={sum(saved_after.values())}")' \
       "$extracted" "$APP_ROOT" "$extracted/rehearsal.db" "$role" || { rm -f -- "$extracted/rehearsal.db" "$extracted/rehearsal.db-wal" "$extracted/rehearsal.db-shm"; return 1; }
     rm -f -- "$extracted/rehearsal.db" "$extracted/rehearsal.db-wal" "$extracted/rehearsal.db-shm"
   done

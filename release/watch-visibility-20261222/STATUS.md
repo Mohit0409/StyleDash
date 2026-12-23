@@ -36,7 +36,7 @@ ids as the live feed (0 only-live, 0 only-rebuilt).
 ## Deploy package (built 2026-12-23, uncommitted): `package/dist/`
 Start with `package/dist/RUNBOOK.md`; what was and was not rehearsed: `package/REHEARSAL.md`.
 Pinned on the live manifest after the 21 Dec admin release (`c7608aab4be9...`, rebuilt offline; hash equals the one recorded then).
-Payload `7b0ceba5...`, preflight `a3f29ca7...`, new manifest `349276be...` (unchanged); revision 2 deploy `5ed67712...`, runbook `1a15f3ce...`.
+Payload `7b0ceba5...`, preflight `a3f29ca7...`, new manifest `349276be...` (unchanged); revision 3 deploy `27b4bd63...`, runbook `b47fc987...`.
 8 files replaced, both services restart, two nullable columns added (tried first on a copy of the fresh backup).
-Rehearsed offline end to end with stand-ins (49/49, `package/REHEARSAL.md`). NOT independently reviewed, NOT run on the server.
-Revision 2 (2026-12-23, after my own review): the deploy script now starts the tunnel explicitly after every public restart (as the 16 Dec manual-link r3 did), waits for it to stay active (post-check 12), and the rollback verification requires it. Open nit left as is: seller-facing product lists show `gtin`/`mpn` as null (`_serialize_product` hard-codes admin=True).
+Rehearsed offline end to end with stand-ins (52/52, `package/REHEARSAL.md`). NOT independently reviewed, NOT run on the server.
+Revision 2 (2026-12-23, after my own review): the deploy script now starts the tunnel explicitly after every public restart (as the 16 Dec manual-link r3 did), waits for it to stay active (post-check 12), and the rollback verification requires it. Revision 3 (2026-12-23, second own review): a redeploy after a rollback was refused because the check on the backup copy demanded that the columns be absent; it now accepts existing columns and saved values and requires them unchanged. Open nit left as is: seller-facing product lists show `gtin`/`mpn` as null (`_serialize_product` hard-codes admin=True).

@@ -5,7 +5,7 @@ For the owner, who runs the root steps on the server. **Nothing here has been ru
 **BOTH services restart** (the shop for about a minute, then the admin). Customers may see a short error during that minute. The Cloudflare tunnel follows the shop service, and the script also starts it explicitly and waits until it stays active (revision 2).
 
 ## Read this first
-- **Not independently reviewed.** No Tester and no Security review has been done on this release. The deploy script was derived from the reviewed 21 December admin script, and the deploy and rollback flow was rehearsed offline against a copy of the live layout with stand-ins for systemctl and the backup (42 checks, all passed; see `package/REHEARSAL.md`). It has not run on the server. Get the reviews first if you follow the usual rule for database changes.
+- **Not independently reviewed.** No Tester and no Security review has been done on this release. The deploy script was derived from the reviewed 21 December admin script, and the deploy and rollback flow was rehearsed offline against a copy of the live layout with stand-ins for systemctl and the backup (see `package/REHEARSAL.md` for every check and its limits). It has not run on the server. Get the reviews first if you follow the usual rule for database changes.
 - **Built on the live files after the 21 December admin release** (integrity manifest `c7608aab…`, rebuilt offline from the 19 December manifest plus that release's five files; its hash matches the one recorded after that deploy). If anything else has been released since, the preflight fails: stop and have the package rebuilt.
 - **One database change:** two empty columns, `gtin` and `mpn`, are added to the product table. They are tried first on a copy of the fresh backup. No order, invoice, price or product value is edited. A rollback restores code only; the two columns stay and the old code ignores them.
 - **Google Merchant Center is not told anything by the deploy.** The feed only starts carrying a barcode or model number after you save one on a product.
@@ -81,7 +81,7 @@ Close old admin tabs, open a new one and sign in.
 cd /root/watchids && ./WATCHIDS_DEPLOY.sh --rollback <rollback_snapshot path from step C>
 #   prompt: Type ROLLBACK WATCHIDS RELEASE to continue:
 ```
-It refuses, changing nothing, if a later release has been deployed. Success line: `WATCHIDS_ROLLBACK=PASS ...`. Barcodes and model numbers you saved stay in the database and are used again if the release is redeployed.
+It refuses, changing nothing, if a later release has been deployed. Success line: `WATCHIDS_ROLLBACK=PASS ...`. Barcodes and model numbers you saved stay in the database and are used again if the release is redeployed: the deploy accepts a database that already has the two columns and saved values, and checks on the copy of the backup that starting the new code leaves every saved value as it was.
 
 **If the connection or power drops in the middle of a deploy** and a page does not load, run nothing else: `--rollback` refuses a half-finished install. Keep the output and the newest folder in `/var/backups/vibe4you-production/release-snapshots/`.
 
@@ -89,7 +89,7 @@ It refuses, changing nothing, if a later release has been deployed. Success line
 | File | SHA-256 |
 |---|---|
 | WATCHIDS_PAYLOAD_20261222.zip | `7b0ceba5520f1436469166143fd1f5ab1df6827816c9d1927ed5557743f9fffe` |
-| WATCHIDS_DEPLOY.sh | `5ed677128cbec0b4be4b65db74e97b2c9288b4f3da6f7744dc15137441669be9` |
+| WATCHIDS_DEPLOY.sh | `27b4bd637ac3151a1763f22a169f8774acc598527924620fd36cae1757455db1` |
 | WATCHIDS_PREFLIGHT_READONLY.sh | `a3f29ca76db0e2e2e0dfebd5d2d5eb3aa42ef56f0b6ac0e1d92f9429e1daa03a` |
 
 How it was made: the scripts are the 21 December admin release scripts with exact-match edits (public restart, the database column step tried on a backup copy, new post-checks), see `derive_templates.py`. Source commit `4c79a03`.

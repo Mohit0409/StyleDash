@@ -1,7 +1,7 @@
 # What was and was not rehearsed (V4Y-WATCHIDS-20261222)
 
 Run: `.venv/Scripts/python.exe -B release/watch-visibility-20261222/package/check_package.py` (about 3 minutes; parts: files preflight post tunnel clean failures refused).
-Last full result, 23 Dec 2026 (revision 2): **49/49 passed** (`REHEARSAL-RUN.txt`).
+Last full result, 23 Dec 2026 (revision 3): **52/52 passed** (`REHEARSAL-RUN.txt`).
 
 ## Done (offline)
 - **Base pins:** the live manifest after the 21 Dec admin release was rebuilt from the 19 Dec manifest plus that release's 5 files; its hash is
@@ -15,8 +15,11 @@ Last full result, 23 Dec 2026 (revision 2): **49/49 passed** (`REHEARSAL-RUN.txt
   - `--rollback`: refused with a wrong phrase, refused when a released file changed later, refused when a later release is live; a real rollback restores files and
     manifest, restarts the shop on the OLD code and that code runs on the database that kept the two columns;
   - automatic rollback after: failed post-checks, an admin that will not start, a shop that will not start, HUP, TERM, INT;
-  - refused before anything changes: wrong approval phrase, changed payload, unknown live manifest, changed live module, changed released file, a backup that already
-    has a column, a failed backup;
+  - refused before anything changes: wrong approval phrase, changed payload, unknown live manifest, changed live module, changed released file, a failed backup;
+  - revision 3 (review finding): a second attempt after a rollback is accepted. The deploy used to refuse a backup that already had the columns, which blocked every
+    retry after a rollback. Now a backup with one or both columns, and a database holding a saved barcode and model number, pass; the check on the backup copy
+    counts the saved values before and after starting the new code and requires them to be equal; a full deploy, rollback, save a barcode, deploy again run keeps it;
+    no barcode or model value is printed;
   - the 17 post-checks run for real against the sandbox admin service serving the new files and a shop stand-in; a wrong admin.js, a shop that did not restart, a blank barcode
     in the product list, a short or empty-field feed, a served private data file and a database without the schema marker each fail and are named;
   - the preflight passes on the sandbox with the payload and fails when a live file drifted;
