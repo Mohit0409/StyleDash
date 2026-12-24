@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vibe4You Local Administration</title>
   <link rel="stylesheet" href="/leaflet.css" />
-  <link rel="stylesheet" href="/admin.css?v=thumbnail-20260916-4" />
+  <link rel="stylesheet" href="/admin.css?v=admin-orders-20261219-r3" />
   <link rel="stylesheet" href="/admin-variants.css?v=thumbnail-20260916-4" />
 </head>
 <body>
@@ -28,16 +28,36 @@
 
     <section id="app-view" hidden>
       <header><div class="brand"><span>V4</span><div><strong>Vibe4You Admin</strong><small id="admin-name"></small></div></div><button id="logout" class="secondary">Sign out</button></header>
-      <nav id="tabs">
-        <button data-tab="orders" class="active">Orders</button><button data-tab="outside-delivery">Outside Delivery</button><button data-tab="vendors">Shop Applications</button>
-        <button data-tab="shop-products">Shop Products</button><button data-tab="shop-product-requests">Product Requests</button>
-        <button data-tab="inventory">Inventory</button><button data-tab="store-reviews">Store Reviews</button><button data-tab="customers">Customers</button>
-        <button data-tab="payment-alerts">Payment Alerts</button><button data-tab="delivery-zone">Delivery Zones</button><button data-tab="system">System</button><button data-tab="audit">Audit</button>
+      <div id="nav-backdrop" hidden></div>
+      <nav id="tabs" aria-label="Admin sections">
+        <div class="nav-group" role="group" aria-label="Orders &amp; Delivery"><p>Orders &amp; Delivery</p>
+          <button type="button" data-tab="orders" class="active" aria-current="page">Orders</button><button type="button" data-tab="outside-delivery">Outside Delivery</button><button type="button" data-tab="billing-audit">Order Activity Preview</button><button type="button" data-tab="delivery-zone">Delivery Zones</button>
+        </div>
+        <div class="nav-group" role="group" aria-label="Catalog"><p>Catalog</p>
+          <button type="button" data-tab="shop-products">Shop Products</button><button type="button" data-tab="inventory">Inventory</button><button type="button" data-tab="shop-product-requests">Product Requests</button><button type="button" data-tab="trust-gaps">Missing Trust Info</button>
+        </div>
+        <div class="nav-group" role="group" aria-label="Shops"><p>Shops</p>
+          <button type="button" data-tab="vendors">Shop Applications</button><button type="button" data-tab="dealers">Authorised Dealer</button><button type="button" data-tab="store-reviews">Store Reviews</button>
+        </div>
+        <div class="nav-group" role="group" aria-label="Customers"><p>Customers</p>
+          <button type="button" data-tab="customers">Customers</button><button type="button" data-tab="customer-requests">Customer Requests</button><button type="button" data-tab="product-reviews">Product Reviews</button>
+        </div>
+        <div class="nav-group" role="group" aria-label="Marketing"><p>Marketing</p>
+          <button type="button" data-tab="stories">Stories</button><button type="button" data-tab="offers">Offer Pop-up</button>
+        </div>
+        <div class="nav-group" role="group" aria-label="Finance"><p>Finance</p>
+          <button type="button" data-tab="month-end">Month-end Bills</button><button type="button" data-tab="budget">Budget</button><button type="button" data-tab="payment-alerts">Payment Alerts</button>
+        </div>
+        <div class="nav-group" role="group" aria-label="System"><p>System</p>
+          <button type="button" data-tab="system">System</button><button type="button" data-tab="audit">Audit</button>
+        </div>
       </nav>
-      <p id="app-error" class="error" role="alert"></p>
-      <p id="app-status" class="status" role="status"></p>
-      <form id="search-form" class="toolbar"><label class="sr-only" for="search">Search this admin section</label><input id="search" maxlength="100" placeholder="Search this section" /><button type="submit">Search</button></form>
-      <section id="content" class="panel" aria-live="polite"></section>
+      <div class="admin-main">
+        <div class="admin-bar"><button type="button" id="nav-toggle" class="secondary" aria-controls="tabs" aria-expanded="false">☰ Menu</button><form id="search-form" class="toolbar"><label class="sr-only" for="search">Search this admin section</label><input id="search" maxlength="100" placeholder="Search this section" /><button type="submit">Search</button></form><div id="order-pins" class="order-pins" hidden></div></div>
+        <p id="app-error" class="error" role="alert"></p>
+        <p id="app-status" class="status" role="status"></p>
+        <section id="content" class="panel" aria-live="polite"></section>
+      </div>
     </section>
     <dialog id="admin-dialog" aria-labelledby="admin-dialog-title">
       <form id="admin-dialog-form">
@@ -49,7 +69,7 @@
     </dialog>
   </main>
   <script src="/leaflet.js" defer></script>
-  <script src="/admin.js?v=refund-cancel-20261005-1" defer></script>
+  <script src="/admin.js?v=edit-form-20261224-r1" defer></script>
   <script src="/delivery-zone-map.js?v=thumbnail-20260916-4" defer></script>
 </body>
 </html>

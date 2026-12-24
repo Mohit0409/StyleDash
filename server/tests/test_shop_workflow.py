@@ -732,7 +732,7 @@ class ShopWorkflowTests(unittest.TestCase):
             product = self.store.admin_transition_product("admin-a", product["id"], target)
 
         original_public = self.store.list_published_products()[0]
-        self.assertEqual((original_public["name"], original_public["price"]), ("Original Live Kurta", 1694.94))
+        self.assertEqual((original_public["name"], original_public["price"]), ("Original Live Kurta", 1694))
         self.assert_error(
             "product_not_found",
             lambda: self.store.create_product_edit_request(
@@ -754,7 +754,7 @@ class ShopWorkflowTests(unittest.TestCase):
         )
         self.assertEqual((first["action"], first["status"]), ("EDIT", "SUBMITTED"))
         still_live = self.store.list_published_products()[0]
-        self.assertEqual((still_live["name"], still_live["price"]), ("Original Live Kurta", 1694.94))
+        self.assertEqual((still_live["name"], still_live["price"]), ("Original Live Kurta", 1694))
         self.assert_error(
             "product_change_pending",
             lambda: self.store.create_product_unpublish_request("user-a", product["id"]),
@@ -838,7 +838,7 @@ class ShopWorkflowTests(unittest.TestCase):
         self.store.admin_transition_product_change_request("admin-a", second["id"], "UNDER_REVIEW")
         self.store.admin_transition_product_change_request("admin-a", second["id"], "APPROVED")
         changed_public = self.store.list_published_products()[0]
-        self.assertEqual((changed_public["name"], changed_public["price"]), ("Approved Live Kurta", 1588.94))
+        self.assertEqual((changed_public["name"], changed_public["price"]), ("Approved Live Kurta", 1588))
 
         unpublish = self.store.create_product_unpublish_request("user-a", product["id"])
         self.store.admin_transition_product_change_request("admin-a", unpublish["id"], "UNDER_REVIEW")

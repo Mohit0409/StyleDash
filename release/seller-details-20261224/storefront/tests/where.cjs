@@ -1,0 +1,11 @@
+const http=require("http"),fs=require("fs"),path=require("path"),https=require("https");
+const { chromium } = require("C:/movieXsuggestion/MyProject/StyleDash/node_modules/playwright-core");
+const OUT=path.resolve(__dirname,"../out");
+const live=p=>new Promise((res,rej)=>https.get("https://vibe4you.in"+p,r=>{const c=[];r.on("data",d=>c.push(d));r.on("end",()=>res({status:r.statusCode,type:r.headers["content-type"],body:Buffer.concat(c)}))}).on("error",rej));
+(async()=>{const s=http.createServer(async(q,r)=>{const u=new URL(q.url,"http://x");const b=path.basename(u.pathname);if(u.pathname.startsWith("/assets/")&&fs.existsSync(path.join(OUT,b))){r.writeHead(200,{"Content-Type":"text/javascript"});return r.end(fs.readFileSync(path.join(OUT,b)))}const x=await live(u.pathname+u.search);r.writeHead(x.status,{"Content-Type":x.type});r.end(x.body)});
+await new Promise(r=>s.listen(0,"127.0.0.1",r));const br=await chromium.launch();const pg=await br.newPage();
+await pg.route(/^https?:\/\/(?!127\.0\.0\.1)/,r=>r.abort());
+await pg.goto(`http://127.0.0.1:${s.address().port}/product/${process.argv[2]}`);await pg.waitForSelector("h1");await pg.waitForTimeout(3000);
+const needle=process.argv[3].toLowerCase();
+console.log(await pg.evaluate(n=>{const out=[];const w=document.createTreeWalker(document.documentElement,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT);let x;while(x=w.nextNode()){if(x.nodeType===3){if(x.textContent.toLowerCase().includes(n))out.push("TEXT in <"+x.parentElement.tagName+"> "+x.textContent.trim().slice(0,120))}else for(const a of x.attributes)if(a.value.toLowerCase().includes(n))out.push("ATTR "+a.name+" on <"+x.tagName+"> "+a.value.slice(0,120))}return out.join("\n")},needle));
+await br.close();s.close()})();
